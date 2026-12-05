@@ -4,6 +4,13 @@ All notable changes to Context Lens are documented in this file. Earlier Claude 
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-05
+
+### 修复
+
+- 修复 Antigravity 清理会话历史步骤后，MCP 调用次数减少或显示为零的问题。Context Lens 会从同一会话的转录中恢复已执行的调用、成功或失败状态以及已记录的耗时，适用于 Orca 中的 AGY 对话。
+- 同一次调用在数据库和转录中只计一次。历史转录不足以确认全部调用时，面板显示已确认的次数下限，无法确认任何调用时显示 `—`。
+
 ## [0.14.3] - 2026-11-21
 
 ### 修复

@@ -175,6 +175,56 @@ test('Antigravity 从两个数据根定位会话、读取活动 WAL 并按响应
   assert.equal(migratedReport.sessions.find(s => s.id === oldId).cumulative.requests, 1);
 });
 
+test('AGY 用同一会话的执行结果补回已清除的 MCP 调用，保留状态、耗时与调用身份', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const root = temp(t);
+  const directory = path.join(root, 'conversations'), logs = path.join(root, 'brain', one, '.system_generated', 'logs');
+  mkdirSync(directory); mkdirSync(logs, { recursive: true });
+  const index = new DatabaseSync(path.join(root, 'conversation_summaries.db'));
+  index.exec('CREATE TABLE conversation_summaries (conversation_id TEXT)');
+  index.prepare('INSERT INTO conversation_summaries VALUES (?)').run(one);
+  index.close();
+  const db = new DatabaseSync(path.join(directory, one + '.db'));
+  db.exec('CREATE TABLE trajectory_meta (cascade_id TEXT); CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+  db.prepare('INSERT INTO trajectory_meta VALUES (?)').run(one);
+  db.prepare('INSERT INTO gen_metadata VALUES (0, ?)').run(agyGeneration('response', 50, 0, 8, 11000));
+  const clock = second => field(1, Date.parse(at(second)) / 1000);
+  const insert = db.prepare('INSERT INTO steps VALUES (?, 132, ?, ?, NULL)');
+  const step = (idx, id, status) => {
+    const call = [field(1, id), field(2, 'call_mcp_tool')];
+    if (status !== 5) call.push(field(3, JSON.stringify({ ServerName: 'search', ToolName: 'find' })));
+    insert.run(idx, status, message(field(1, message(clock(idx), field(2, 150000000))),
+      field(4, message(...call)), field(32, clock(idx + 1)), field(8, clock(idx + 3))));
+  };
+  step(1, 'old-ok', 5); step(2, 'old-error', 5); step(5, 'kept', 3);
+  step(7, 'kept', 5);
+  db.close();
+  const key = 'agy:' + one;
+  const collector = new SessionCollector({ claude: root, codex: root, agy: { cli: root } });
+  const before = await collector.get(key);
+  assert.deepEqual([before.activity.mcp.total, before.activity.complete], [1, false]);
+
+  const tool = { name: 'call_mcp_tool', args: { ServerName: '"search"', ToolName: '"find"' } };
+  const plan = (idx, ...tools) => ({ type: 'PLANNER_RESPONSE', step_index: idx, tool_calls: tools });
+  const result = (idx, status) => ({ type: 'GENERIC', step_index: idx, status, created_at: at(idx) });
+  const history = path.join(logs, 'transcript.jsonl');
+  const save = rows => writeFileSync(history, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  // 第三项只有计划。同一批中前两项各有数据库步骤及转录结果。
+  const original = [plan(0, tool, tool, tool), result(1, 'DONE'), result(2, 'ERROR'), plan(4, tool), result(5, 'DONE')];
+  save(original);
+  const restored = await collector.get(key);
+  assert.deepEqual([restored.activity.mcp.total, restored.activity.mcp.succeeded, restored.activity.mcp.failed, restored.activity.complete], [3, 2, 1, true]);
+  assert.equal(restored.totals.all.requests, 1);
+  assert.deepEqual(restored.activity.mcp.groups.map(g => [g.name, g.detail, g.total]), [['search', 'find', 3]]);
+  const failed = await collector.details(key, { section: 'activity', kind: 'mcp', status: 'failed' });
+  assert.deepEqual(failed.items.map(c => [c.id, c.durationMs]), [['agy:tool:old-error', 2000]]);
+
+  save([plan(0, tool), { ...result(1, 'DONE'), session_id: two },
+    plan(1, tool), { ...result(2, 'ERROR'), created_at: at(44) }]);
+  const mismatched = await collector.get(key);
+  assert.deepEqual([mismatched.activity.mcp.total, mismatched.activity.complete], [1, false]);
+});
+
 test('Codex 仅采用自己会话中各额度窗口的最新有效记录', async () => {
   const reset = Date.parse(at(59)) / 1000;
   const quotaEvent = (second, by, limits) => ({ type: 'event_msg', timestamp: at(second), payload: {

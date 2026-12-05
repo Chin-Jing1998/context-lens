@@ -187,7 +187,7 @@ function generation(data, info, index, stepTime) {
     return { model, modelName, modelNumber: tokenNumber(usage.get(1) ?? chat.get(3)),
         used: tokenNumber(window.get(1)) || null, capacity: tokenNumber(window.get(4)) || null, breakdown: window.get(3), at, request };
 }
-export function readAgySession(file, usageOnly = false) {
+export function readAgySession(file, usageOnly = false, clearedMcp) {
     const { id, client, surface, cwd, title, updatedAt, parentId } = file;
     const info = { id, client, surface, cwd, title, updatedAt, parentId, model: '' };
     const db = open(file.file);
@@ -270,7 +270,7 @@ export function readAgySession(file, usageOnly = false) {
         if (hasSteps) {
             if (!usageOnly) {
                 try {
-                    result.activity = readAgyActivities(db, info);
+                    result.activity = readAgyActivities(db, info, clearedMcp);
                 }
                 catch {
                     result.activity = { calls: [], complete: false };
@@ -321,12 +321,12 @@ export function readAgySession(file, usageOnly = false) {
         db.close();
     }
 }
-export async function readAgyTranscript(file, usageOnly = false) {
+export async function readAgyTranscript(file, usageOnly = false, recovery) {
     const { id, client, surface, cwd, title, updatedAt, parentId } = file;
     const info = { id, client, surface, cwd, title, updatedAt, parentId, model: '' };
     const result = { info, used: null, capacity: null, requests: [], categories: {},
         runtime: {}, warnings: [], complete: true, compacted: false };
-    const activities = new AgyTranscriptActivities(info);
+    const activities = new AgyTranscriptActivities(info, recovery?.steps);
     const fd = fs.openSync(file.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     const stream = fs.createReadStream(file.file, { encoding: 'utf8', fd });
     let first = null, last = null;
@@ -350,6 +350,11 @@ export async function readAgyTranscript(file, usageOnly = false) {
                 }
                 if (!usageOnly && index !== null)
                     activities.accept(entry, index);
+                if (recovery?.only) {
+                    if (!recovery.steps.size)
+                        break;
+                    continue;
+                }
                 if (index === null || tokenNumber(entry.input_tokens) === null || !['PLANNER_RESPONSE', 'CHECKPOINT'].includes(entry.type))
                     continue;
                 const model = display(entry.model);
@@ -380,10 +385,32 @@ export async function readAgyTranscript(file, usageOnly = false) {
     return result;
 }
 export async function readAgyFile(file, history, usageOnly = false) {
-    const data = file.file.endsWith('.jsonl') ? await readAgyTranscript(file, usageOnly) : readAgySession(file, usageOnly);
-    if (!history || data.requests.length && (usageOnly || data.activity))
+    if (file.file.endsWith('.jsonl'))
+        return readAgyTranscript(file, usageOnly);
+    const clearedMcp = new Map();
+    const data = readAgySession(file, usageOnly, clearedMcp);
+    const needHistory = !data.requests.length || (!usageOnly && !data.activity);
+    if (!history || (!needHistory && !clearedMcp.size)) {
+        if (data.activity && clearedMcp.size)
+            data.activity.complete = false;
         return data;
-    const oldHistory = await readAgyTranscript({ ...file, file: history }, usageOnly);
+    }
+    const recovery = clearedMcp.size ? { steps: clearedMcp, only: !needHistory } : undefined;
+    let oldHistory;
+    try {
+        oldHistory = await readAgyTranscript({ ...file, file: history }, usageOnly, recovery);
+    }
+    catch (error) {
+        if (!recovery || !data.activity)
+            throw error;
+        data.activity.complete = false;
+        return data;
+    }
+    if (data.activity && recovery) {
+        for (const call of oldHistory.activity?.calls ?? [])
+            data.activity.calls.push(call);
+        data.activity.complete &&= !clearedMcp.size;
+    }
     if (!data.requests.length && oldHistory.requests.length) {
         return { ...oldHistory, used: data.used ?? oldHistory.used, capacity: data.capacity, at: data.at ?? oldHistory.at,
             windowEstimated: data.windowEstimated, categories: data.categories, messageBreakdown: data.messageBreakdown,

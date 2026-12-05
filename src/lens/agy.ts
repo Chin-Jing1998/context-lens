@@ -11,7 +11,7 @@ import { mergeRequests, normalizeUsage, ZERO_TOKENS } from './usage.js';
 import { atomicJson, lensHome, record } from './settings.js';
 import { fields, nested, readVarint, string, timestamp, type WireValue } from './agy-wire.js';
 import { agyContextBreakdown } from './agy-context.js';
-import { AgyTranscriptActivities, readAgyActivities } from './agy-activity.js';
+import { AgyTranscriptActivities, readAgyActivities, type ClearedMcpSteps } from './agy-activity.js';
 import { agyQuota } from './quota.js';
 import type { ParsedSession } from './reader.js';
 import type { SessionFile } from './sessions.js';
@@ -162,7 +162,7 @@ function generation(data: Uint8Array, info: SessionInfo, index: number, stepTime
     used: tokenNumber(window.get(1)) || null, capacity: tokenNumber(window.get(4)) || null, breakdown: window.get(3), at, request };
 }
 
-export function readAgySession(file: SessionFile, usageOnly = false): ParsedSession {
+export function readAgySession(file: SessionFile, usageOnly = false, clearedMcp?: ClearedMcpSteps): ParsedSession {
   const { id, client, surface, cwd, title, updatedAt, parentId } = file;
   const info: SessionInfo = { id, client, surface, cwd, title, updatedAt, parentId, model: '' };
   const db = open(file.file);
@@ -222,7 +222,7 @@ export function readAgySession(file: SessionFile, usageOnly = false): ParsedSess
     const latest = result.requests[0];
     if (hasSteps) {
       if (!usageOnly) {
-        try { result.activity = readAgyActivities(db, info); }
+        try { result.activity = readAgyActivities(db, info, clearedMcp); }
         catch { result.activity = { calls: [], complete: false }; }
       }
       // CHECKPOINT 的压缩请求单独存放在 steps，普通模型请求已由 gen_metadata 计量。
@@ -251,12 +251,13 @@ export function readAgySession(file: SessionFile, usageOnly = false): ParsedSess
   } finally { db.close(); }
 }
 
-export async function readAgyTranscript(file: SessionFile, usageOnly = false): Promise<ParsedSession> {
+export async function readAgyTranscript(file: SessionFile, usageOnly = false,
+  recovery?: { steps: ClearedMcpSteps; only: boolean }): Promise<ParsedSession> {
   const { id, client, surface, cwd, title, updatedAt, parentId } = file;
   const info: SessionInfo = { id, client, surface, cwd, title, updatedAt, parentId, model: '' };
   const result: ParsedSession = { info, used: null, capacity: null, requests: [], categories: {},
     runtime: {}, warnings: [], complete: true, compacted: false };
-  const activities = new AgyTranscriptActivities(info);
+  const activities = new AgyTranscriptActivities(info, recovery?.steps);
   const fd = fs.openSync(file.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   const stream = fs.createReadStream(file.file, { encoding: 'utf8', fd });
   let first: number | null = null, last: number | null = null;
@@ -271,6 +272,10 @@ export async function readAgyTranscript(file: SessionFile, usageOnly = false): P
         }
         if (at !== undefined) { first ??= at; last = at; }
         if (!usageOnly && index !== null) activities.accept(entry, index);
+        if (recovery?.only) {
+          if (!recovery.steps.size) break;
+          continue;
+        }
         if (index === null || tokenNumber(entry.input_tokens) === null || !['PLANNER_RESPONSE', 'CHECKPOINT'].includes(entry.type)) continue;
         const model = display(entry.model);
         const request = normalizeUsage('agy', { input_tokens: entry.input_tokens, output_tokens: entry.output_tokens,
@@ -292,9 +297,26 @@ export async function readAgyTranscript(file: SessionFile, usageOnly = false): P
 }
 
 export async function readAgyFile(file: SessionFile, history?: string, usageOnly = false): Promise<ParsedSession> {
-  const data = file.file.endsWith('.jsonl') ? await readAgyTranscript(file, usageOnly) : readAgySession(file, usageOnly);
-  if (!history || data.requests.length && (usageOnly || data.activity)) return data;
-  const oldHistory = await readAgyTranscript({ ...file, file: history }, usageOnly);
+  if (file.file.endsWith('.jsonl')) return readAgyTranscript(file, usageOnly);
+  const clearedMcp: ClearedMcpSteps = new Map();
+  const data = readAgySession(file, usageOnly, clearedMcp);
+  const needHistory = !data.requests.length || (!usageOnly && !data.activity);
+  if (!history || (!needHistory && !clearedMcp.size)) {
+    if (data.activity && clearedMcp.size) data.activity.complete = false;
+    return data;
+  }
+  const recovery = clearedMcp.size ? { steps: clearedMcp, only: !needHistory } : undefined;
+  let oldHistory: ParsedSession;
+  try { oldHistory = await readAgyTranscript({ ...file, file: history }, usageOnly, recovery); }
+  catch (error) {
+    if (!recovery || !data.activity) throw error;
+    data.activity.complete = false;
+    return data;
+  }
+  if (data.activity && recovery) {
+    for (const call of oldHistory.activity?.calls ?? []) data.activity.calls.push(call);
+    data.activity.complete &&= !clearedMcp.size;
+  }
   if (!data.requests.length && oldHistory.requests.length) {
     return { ...oldHistory, used: data.used ?? oldHistory.used, capacity: data.capacity, at: data.at ?? oldHistory.at,
       windowEstimated: data.windowEstimated, categories: data.categories, messageBreakdown: data.messageBreakdown,
