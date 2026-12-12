@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -146,8 +147,18 @@ export function terminalNativeKey(root, id, agent, distro) {
         db?.close();
     }
 }
+const handleColumns = `CASE WHEN length(json_extract(record_json,'$.providerHandleChain')) <= 262144
+  THEN json_extract(record_json,'$.providerHandleChain') END handles, json_extract(record_json,'$.lease.provenHandleLinkId') proven`;
+function directoryExists(dir) {
+    try {
+        return lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+    }
+    catch {
+        return false;
+    }
+}
 export function orcaAccountRoots(root = defaultOrcaRoot()) {
-    const result = { claude: [], codex: [], agy: [] };
+    const result = { claude: [], codex: [], agy: [], agySessions: new Map() };
     for (const home of activeWslHomes.values()) {
         result.claude.push(path.win32.join(home, '.claude', 'projects'));
         result.codex.push(path.win32.join(home, '.codex', 'sessions'));
@@ -172,6 +183,25 @@ export function orcaAccountRoots(root = defaultOrcaRoot()) {
             if (row.variable === 'GEMINI_HOME')
                 result.agy.push(existsSync(path.join(home, 'conversation_summaries.db')) ? home : path.join(home, 'antigravity-cli'));
         }
+        // Orca 用自身会话 ID 的 SHA-256 前 32 位命名目录，目录内的会话仍按 AGY 原生 ID 识别。
+        const base = path.join(root, 'agy-sessions');
+        const sessions = db.prepare(`SELECT session_id, ${handleColumns},
+      CASE WHEN json_extract(record_json,'$.accountHome.variable')='GEMINI_HOME' THEN json_extract(record_json,'$.accountHome.path') END home,
+      json_extract(record_json,'$.location.wslDistro') distro FROM agent_session_records
+      WHERE session_id=json_extract(record_json,'$.sessionId') AND json_extract(record_json,'$.provider')='antigravity'
+      AND json_extract(record_json,'$.location.executionHostId')='local' AND json_type(record_json,'$.providerHandleChain')='array'`).iterate();
+        for (const row of sessions) {
+            if (!validId(row.session_id) || typeof row.handles !== 'string')
+                continue;
+            const key = nativeKey('antigravity', JSON.parse(row.handles), row.proven);
+            if (!key)
+                continue;
+            const home = orcaLocalPath(row.home, row.distro);
+            const parent = home && path.isAbsolute(path.relative(home, base)) ? path.join(home, 'sessions') : base;
+            const dir = path.join(parent, createHash('sha256').update(row.session_id).digest('hex').slice(0, 32));
+            if (directoryExists(parent) && directoryExists(dir))
+                result.agySessions.set(dir, key.slice('agy:'.length));
+        }
     }
     catch { /* Orca 未安装或此版本没有账户登记。 */ }
     finally {
@@ -191,7 +221,7 @@ export function readOrcaSession(id, workspaceId, root = defaultOrcaRoot(), withF
         db.exec('BEGIN');
         const row = db.prepare(`SELECT session_id, json_extract(record_json,'$.sessionId') id,
       json_extract(record_json,'$.provider') agent, json_extract(record_json,'$.location.workspaceId') AS workspace_id,
-      CASE WHEN length(json_extract(record_json,'$.providerHandleChain')) <= 262144 THEN json_extract(record_json,'$.providerHandleChain') END handles, json_extract(record_json,'$.lease.provenHandleLinkId') proven,
+      ${handleColumns},
       json_extract(record_json,'$.options.model') model, json_extract(record_json,'$.options.effort') effort,
       json_extract(record_json,'$.conversationName') title, json_extract(record_json,'$.lastTurn.state') state,
       json_extract(record_json,'$.lastTurn.outcome') outcome, json_extract(record_json,'$.createdAt') created,

@@ -40,13 +40,14 @@ export class TimingReader {
             }
             if (this.info.parentId && (!ownTurn && !this.reportedStart || at !== null && this.startedAt !== null && at < this.startedAt))
                 return;
-            const lifecycle = entry.type === 'event_msg' && ['task_started', 'task_complete', 'task_aborted'].includes(p.type);
+            const aborted = p.type === 'task_aborted' || p.type === 'turn_aborted';
+            const lifecycle = entry.type === 'event_msg' && (aborted || p.type === 'task_started' || p.type === 'task_complete');
             const activity = entry.type === 'response_item' || entry.type === 'token_usage_record' || entry.type === 'event_msg' && p.type === 'item_completed';
             if (at !== null && (lifecycle || activity))
                 this.observe(at);
             if (!lifecycle)
                 return;
-            const id = typeof p.turn_id === 'string' ? p.turn_id : p.type === 'task_aborted' ? this.current : null;
+            const id = typeof p.turn_id === 'string' ? p.turn_id : aborted ? this.current : null;
             if (!id) {
                 this.complete = false;
                 return;

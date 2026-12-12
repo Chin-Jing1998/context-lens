@@ -33,6 +33,14 @@ test('aborted turns stop the runtime clock and are not completed turns', () => {
   const value = timing([meta, started('a', 10), event('task_aborted', 30, { turn_id: 'a' })], 200);
   assert.equal(value.activeMs, 20000); assert.equal(value.completedTurns, 0); assert.equal(value.currentTurnMs, null); assert.equal(value.status, 'interrupted');
 });
+test('Codex 首轮取消后保留上报的窗口容量，停止计时且不生成用量', async () => {
+  const parsed = await parseEvents(info, [meta,
+    event('task_started', 10, { turn_id: 'a', model_context_window: 243200 }),
+    event('turn_aborted', 13, { turn_id: 'a', duration_ms: 2900, reason: 'interrupted' })]);
+  const value = sessionTiming(parsed.timing, base + 200000);
+  assert.deepEqual([value.status, value.activeMs, value.currentTurnMs, value.completedTurns], ['interrupted', 2900, null, 0]);
+  assert.deepEqual([parsed.capacity, parsed.used, parsed.requests.length], [243200, null, 0]);
+});
 test('an unclosed older turn is bounded at a new start, flagged incomplete and never double counts an open interval', () => {
   const value = timing([meta, started('a', 10), started('b', 20)], 30);
   assert.equal(value.activeMs, 20000); assert.equal(value.currentTurnMs, 10000); assert.equal(value.complete, false);

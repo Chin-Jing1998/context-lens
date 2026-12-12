@@ -82,13 +82,32 @@ function parseOpenAI(document: string): Record<string, OfficialPrice> {
   const threshold = Number(limit[1]) * 1000;
   const models: Record<string, OfficialPrice> = openAITable(section(document, '### Standard pricing data'));
   for (const price of Object.values(models)) if (price.longContext) price.threshold = threshold;
-  for (const tier of ['Batch', 'Flex', 'Fast', 'Ultrafast']) {
-    const prices = openAITable(section(document, '### ' + tier + ' pricing data'));
+  // 新版文档将 Batch 和 Flex 放在同一节的两张表中，两者支持的模型不同。
+  const batch = section(document, '### Batch pricing data');
+  const groups = batch.split(/^#### (.+?)[ \t]*$/gm);
+  if (groups.length > 1 && (groups.length !== 5 || groups[0].trim() || groups[1] !== 'Batch' || groups[3] !== 'Flex'
+    || /^### Flex pricing data[ \t]*$/m.test(document))) throw new Error('OpenAI Batch 和 Flex 分表不明确');
+  const tables = {
+    batch: groups[2] ?? batch, flex: groups[4] ?? section(document, '### Flex pricing data'),
+    fast: section(document, '### Fast pricing data'), ultrafast: section(document, '### Ultrafast pricing data'),
+  };
+  for (const [tier, body] of Object.entries(tables)) {
+    const prices = openAITable(body);
     for (const [model, price] of Object.entries(prices)) {
-      if (models[model]) (models[model].tiers ??= {})[tier.toLowerCase()] = price;
+      if (models[model]) (models[model].tiers ??= {})[tier] = price;
     }
   }
-  if (document.includes('### Ultrafast promotion pricing data')) {
+  if (tables.ultrafast.includes('Promotional Ultrafast pricing')) {
+    if (!tables.ultrafast.includes('GPT-6.2 Astra and Sol ends February 28, 2027 (Pacific time). Starting March 1, Ultrafast costs 6× the Standard rate for these models.')) {
+      throw new Error('OpenAI Ultrafast 生效规则已变化');
+    }
+    const list = (rates: Rate) => Object.fromEntries(Object.entries(rates).map(([key, value]) => [key, Number((value * 6).toFixed(10))]));
+    for (const model of ['gpt-6.2-astra', 'gpt-6.2-sol']) {
+      const price = models[model], tier = price?.tiers?.ultrafast;
+      if (!tier || !price.longContext) throw new Error('OpenAI Ultrafast 的正式价格缺失');
+      tier.dateChange = { at: '2027-03-01T08:00:00.000Z', rates: list(price.rates), longContext: list(price.longContext) };
+    }
+  } else if (document.includes('### Ultrafast promotion pricing data')) {
     if (!document.includes('through February 28, 2027, and 6 times the Standard rate starting March 1, 2027 (Pacific time)')) throw new Error('OpenAI Ultrafast 生效日期已变化');
     const promo = openAITable(section(document, '### Ultrafast promotion pricing data'));
     const list = openAITable(section(document, '### Ultrafast list pricing data'));

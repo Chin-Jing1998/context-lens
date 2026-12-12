@@ -17,7 +17,7 @@ const key = (s) => JSON.stringify([s.tool, s.id]);
 const stamp = (file) => { const s = fs.statSync(file); return `${s.ino}:${s.size}:${s.mtimeMs}`; };
 function defaultNative() {
     const extra = orcaAccountRoots();
-    return [...claudeDesktopSessions.describe(discoverSessions({}, extra)), ...discoverAgySessions(undefined, extra.agy), ...discoverSessions({ claude: '/__context_lens_no_claude__',
+    return [...claudeDesktopSessions.describe(discoverSessions({}, extra)), ...discoverAgySessions(undefined, extra.agy, extra.agySessions), ...discoverSessions({ claude: '/__context_lens_no_claude__',
             codex: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'archived_sessions') })];
 }
 export class CostHistory {

@@ -93,22 +93,38 @@ function workspace(value) {
     catch { /* 较早的版本可能缺少工作区信息。 */ }
     return '';
 }
+// 独立目录可能带有整个账户的旧索引，只取本次对话及其各级子会话。
+function conversationRows(rows, owner) {
+    const ids = new Set([owner]);
+    for (let depth = 0; depth < 20; depth++) {
+        const count = ids.size;
+        for (const { conversation_id: id, parent_conversation_id: parent } of rows) {
+            if (typeof parent === 'string' && ids.has(parent) && typeof id === 'string' && agyId.test(id))
+                ids.add(id);
+        }
+        if (ids.size === count)
+            break;
+    }
+    return rows.filter(row => typeof row.conversation_id === 'string' && ids.has(row.conversation_id));
+}
 const indexes = new Map();
-export function discoverAgySessions(roots = agyRoots(), cliRoots = []) {
+export function discoverAgySessions(roots = agyRoots(), cliRoots = [], orcaSessions = new Map()) {
     const byId = new Map();
+    const isolated = new Map();
     const locations = [
-        ['desktop', roots.desktop], ...[...new Set([roots.cli, ...cliRoots])].map(root => ['cli', root]),
+        ['desktop', roots.desktop], ...[...new Set([roots.cli, ...cliRoots, ...orcaSessions.keys()])].map(root => ['cli', root]),
     ];
     for (const [surface, root] of locations) {
         if (!root)
             continue;
+        const owner = orcaSessions.get(root);
         const index = path.join(root, 'conversation_summaries.db'), directory = path.join(root, 'conversations');
         try {
             if (!regular(index))
                 continue;
             if (fs.existsSync(directory) && !fs.lstatSync(directory).isDirectory())
                 continue;
-            const stamp = agyStamp(index), old = indexes.get(index);
+            const stamp = agyStamp(index), cacheKey = owner ? root + ':' + owner : root, old = indexes.get(cacheKey);
             let rows = old?.rows ?? [];
             if (old?.stamp !== stamp) {
                 try {
@@ -122,9 +138,11 @@ export function discoverAgySessions(roots = agyRoots(), cliRoots = []) {
                     finally {
                         db.close();
                     }
-                    if (indexes.size >= 8 && !indexes.has(index))
+                    if (owner)
+                        rows = conversationRows(rows, owner);
+                    if (indexes.size >= 8 + orcaSessions.size && !indexes.has(cacheKey))
                         indexes.delete(indexes.keys().next().value);
-                    indexes.set(index, { stamp, rows });
+                    indexes.set(cacheKey, { stamp, rows });
                 }
                 catch { /* 活跃索引被短暂锁定时沿用上次成功读取的身份。 */ }
             }
@@ -148,12 +166,17 @@ export function discoverAgySessions(roots = agyRoots(), cliRoots = []) {
                 const info = { id, client: 'agy', surface, file, cwd: workspace(row.workspace_uris), model: '',
                     updatedAt, size: stat.size, mtimeMs: stat.mtimeMs, lastUserAt, title: display(row.title) || '未命名对话',
                     ...(typeof parentId === 'string' && agyId.test(parentId) && parentId !== id ? { parentId } : {}) };
-                const matches = byId.get(id) ?? [];
+                const target = owner ? isolated : byId;
+                const matches = target.get(id) ?? [];
                 matches.push(info);
-                byId.set(id, matches);
+                target.set(id, matches);
             }
         }
         catch { /* 相应客户端未安装或数据目录暂不可读。 */ }
+    }
+    // 续聊迁移可能保留原 CLI 副本。仅替换同 ID 的 CLI 记录，其他归属冲突仍排除。
+    for (const [id, matches] of isolated) {
+        byId.set(id, [...matches, ...(byId.get(id) ?? []).filter(file => file.surface !== 'cli')]);
     }
     return [...byId.values()].filter(matches => matches.length === 1).map(([info]) => info);
 }

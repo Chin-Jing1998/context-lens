@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { orcaChatActive } from '../dist/lens/active.js';
-import { defaultOrcaRoot, orcaLocalPath, readOrcaSession, terminalNativeKey } from '../dist/lens/orca-session.js';
+import { defaultOrcaRoot, orcaAccountRoots, orcaLocalPath, readOrcaSession, terminalNativeKey } from '../dist/lens/orca-session.js';
+import { discoverAgySessions } from '../dist/lens/agy.js';
 import { orcaSnapshot } from '../dist/lens/orca-context.js';
 import { SessionCollector } from '../dist/lens/snapshot.js';
 import { CostHistory } from '../dist/lens/cost-history.js';
@@ -21,6 +22,42 @@ function fixture(t) {
 }
 const report = (now=at) => ({used:{kind:'report',model,usedTokens:371493,windowTokens:512000,percentage:73,
   autoCompactAtTokens:479000,capturedAt:now,categories:[{name:'Messages',tokens:200000},{name:'Skills',tokens:20000,deferred:true}]}});
+
+test('Orca 独立目录只收录本机会话及其子会话，迁移前的同名副本不重复计入', async t => {
+  const f = fixture(t);
+  const main = '20000000-0000-0000-0000-000000000001', child = '20000000-0000-0000-0000-000000000002';
+  const unrelated = '20000000-0000-0000-0000-000000000003';
+  const cli = path.join(f.root, 'antigravity-cli');
+  const slot = path.join(f.root, 'agy-sessions', '5a99283c043bddbd8521a69b4045bfa7');
+  f.record('orca-agy', 'antigravity', main);
+  const write = (root, entries) => {
+    fs.mkdirSync(root, { recursive: true });
+    const index = new DatabaseSync(path.join(root, 'conversation_summaries.db'));
+    index.exec('CREATE TABLE conversation_summaries(conversation_id, parent_conversation_id)');
+    for (const [id, parent, input] of entries) {
+      index.prepare('INSERT INTO conversation_summaries VALUES (?, ?)').run(id, parent);
+      const logs = path.join(root, 'brain', id, '.system_generated', 'logs');
+      fs.mkdirSync(logs, { recursive: true });
+      fs.writeFileSync(path.join(logs, 'transcript.jsonl'), JSON.stringify({ type:'PLANNER_RESPONSE', step_index:1,
+        created_at:new Date(at).toISOString(), model:'gemini-4-neon', input_tokens:input, output_tokens:2 }) + '\n');
+    }
+    index.close();
+  };
+  write(cli, [[main, null, 5]]);
+  write(slot, [[child, main, 20], [main, null, 100], [unrelated, null, 500]]);
+  const list = () => discoverAgySessions({ cli }, [], orcaAccountRoots(f.root).agySessions);
+  const files = list();
+  assert.deepEqual(files.map(s => s.id).sort(), [main, child]);
+  assert.equal(files.find(s => s.id === child).parentId, main);
+  assert.equal(orcaChatActive(readOrcaSession('orca-agy', 'work', f.root), new Set(files.map(s => 'agy:' + s.id))).selected, 'agy:' + main);
+  const collector = new SessionCollector({});
+  collector.list = () => files;
+  const snapshot = await collector.get('agy:' + main, { git:false });
+  assert.deepEqual([snapshot.totals.main.input, snapshot.totals.all.input, snapshot.totals.agentCount], [100, 120, 1]);
+  f.db.exec("UPDATE agent_session_records SET record_json=json_set(record_json,'$.location.executionHostId','remote')");
+  assert.deepEqual(list().map(s => s.id), [main]);
+  assert.ok(list()[0].file.startsWith(cli + path.sep));
+});
 
 test('Orca 当前代次按回合、清空边界和主线程选择读数，A/B/A 互不串读', t => {
   const f=fixture(t); f.record('a','claude','native-a'); f.record('b','custom-agent');

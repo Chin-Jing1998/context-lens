@@ -35,6 +35,7 @@ export declare function orcaAccountRoots(root?: string | undefined): {
     claude: string[];
     codex: string[];
     agy: string[];
+    agySessions: Map<string, string>;
 };
 export declare function readOrcaSession(id: string, workspaceId?: string, root?: string | undefined, withFacts?: boolean): OrcaSession | undefined;
 //# sourceMappingURL=orca-session.d.ts.map

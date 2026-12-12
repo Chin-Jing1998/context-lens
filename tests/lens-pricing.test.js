@@ -104,6 +104,18 @@ test('official tables retain their columns, processing tiers, long-context bound
   assert.equal(b.models['claude-opus-5-5'].tiers.batch.rates.cacheRead, 0.1);
 });
 
+test('OpenAI 合并章节下的 Batch 和 Flex 分表读取，不给缺席的模型套用其他档位', () => {
+  const grouped = openai.replace('### Batch pricing data', '### Batch pricing data\n\n#### Batch')
+    .replace('### Flex pricing data', '#### Flex').replace(/^\| gpt-test-a \| \$3 .*$/m, '')
+    .replaceAll('gpt-test-a', 'gpt-6.3-astra');
+  const { models } = parseOfficialPrices('openai', grouped, at);
+  assert.equal(models['gpt-6.3-astra'].rates.input, 1);
+  assert.equal(models['gpt-6.3-astra'].tiers.batch.rates.input, 2);
+  assert.equal(models['gpt-6.3-astra'].tiers.flex, undefined);
+  assert.equal(models['gpt-test-b'].tiers.flex.rates.input, 3);
+  assert.throws(() => parseOfficialPrices('openai', grouped.replace('#### Flex', '#### Batch'), at));
+});
+
 test('changed or ambiguous official layouts fail closed', () => {
   assert.throws(() => parseOfficialPrices('openai', openai.replaceAll('Short context cached input', 'Unrecognized column'), at));
   assert.throws(() => parseOfficialPrices('openai', openai.replace('≤272K', '≤300K'), at));
@@ -113,6 +125,10 @@ test('changed or ambiguous official layouts fail closed', () => {
 
 test('official request rates use full input length and preserve exact model matching', () => {
   const rate = (model, input, serviceTier) => officialPrice({ model, input, serviceTier }, BUNDLED_PRICES);
+  assert.equal(rate('openai/gpt-6.3-astra', 272000).rates.cacheRead, 0.4);
+  assert.equal(rate('gpt-6.3-astra', 272001, 'priority').rates.output, 120);
+  assert.equal(rate('gpt-6.3-astra', 100, 'flex'), undefined);
+  assert.equal(rate('gpt-6.3-astra', 100, 'ultrafast'), undefined);
   assert.equal(rate('gpt-6.1-sol', 272000).rates.output, 10);
   assert.equal(rate('gpt-6.1-sol', 272001).rates.output, 15);
   assert.equal(rate('gpt-6.1-sol', 272001, 'priority').rates.cacheRead, 0.4);
@@ -182,6 +198,8 @@ test('official refresh is deduplicated, cached, bounded and preserves valid data
 
 test('Google Markdown 价目读取已核验的文本模型和调价日期', () => {
   const parsed = parseOfficialPrices('google', google, at);
+  const withLive = google + '\n## Gemini 4 Live  {% id="gemini-4-live" %}\n{% table %}\n* Audio\n{% /table %}\n';
+  assert.deepEqual(parseOfficialPrices('google', withLive, at), parsed);
   assert.deepEqual(Object.keys(parsed.models), ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-neon', 'gemini-4-hydrogen']);
   assert.equal(parsed.models['gemini-4-hydrogen'].rates.cacheRead, .075);
   const price = parsed.models['gemini-4-argon'];

@@ -100,6 +100,22 @@ export const BUNDLED_PRICES: PriceCatalog = {
     source: "https://developers.openai.com/api/docs/pricing",
     checkedAt: "2026-11-19T11:33:09.683Z",
     models: {
+      "gpt-6.3-astra": {
+        checkedAt: "2026-12-12T08:38:18.000Z",
+        rates: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, cacheWrite12h: 20 },
+        longContext: { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20, cacheWrite12h: 40 },
+        threshold: 272000,
+        tiers: {
+          "batch": {
+            rates: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, cacheWrite12h: 10 },
+            longContext: { input: 8, output: 30, cacheRead: 0.4, cacheWrite: 10, cacheWrite12h: 20 },
+          },
+          "fast": {
+            rates: { input: 16, output: 80, cacheRead: 0.8, cacheWrite: 20, cacheWrite12h: 40 },
+            longContext: { input: 32, output: 120, cacheRead: 1.6, cacheWrite: 40, cacheWrite12h: 80 },
+          },
+        },
+      },
       "gpt-6.2-astra": {
         rates: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, cacheWrite12h: 20 },
         longContext: { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20, cacheWrite12h: 40 },

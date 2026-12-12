@@ -228,6 +228,11 @@ export async function parseEvents(info, events, options = {}) {
                 if (!model)
                     model = display(payload.model);
             }
+            // 首轮可能在 token_count 前取消，此时只记录已上报的容量。
+            if (ownTurn && entry.type === 'event_msg' && payload.type === 'task_started' && result.used === null
+                && (!payload.thread_id || payload.thread_id === info.id)) {
+                result.capacity = tokenNumber(payload.model_context_window) || result.capacity;
+            }
             if (entry.type === 'turn_context') {
                 if (payload.thread_id && payload.thread_id !== info.id)
                     continue;

@@ -81,19 +81,34 @@ function workspace(value: unknown): string {
   return '';
 }
 
+// 独立目录可能带有整个账户的旧索引，只取本次对话及其各级子会话。
+function conversationRows(rows: Record<string, unknown>[], owner: string) {
+  const ids = new Set([owner]);
+  for (let depth = 0; depth < 20; depth++) {
+    const count = ids.size;
+    for (const { conversation_id: id, parent_conversation_id: parent } of rows) {
+      if (typeof parent === 'string' && ids.has(parent) && typeof id === 'string' && agyId.test(id)) ids.add(id);
+    }
+    if (ids.size === count) break;
+  }
+  return rows.filter(row => typeof row.conversation_id === 'string' && ids.has(row.conversation_id));
+}
+
 const indexes = new Map<string, { stamp: string; rows: Record<string, unknown>[] }>();
-export function discoverAgySessions(roots: AgyRoots = agyRoots(), cliRoots: string[] = []): SessionFile[] {
+export function discoverAgySessions(roots: AgyRoots = agyRoots(), cliRoots: string[] = [], orcaSessions: ReadonlyMap<string, string> = new Map()): SessionFile[] {
   const byId = new Map<string, SessionFile[]>();
+  const isolated = new Map<string, SessionFile[]>();
   const locations: (readonly ['desktop' | 'cli', string | undefined])[] = [
-    ['desktop', roots.desktop], ...[...new Set([roots.cli, ...cliRoots])].map(root => ['cli', root] as const),
+    ['desktop', roots.desktop], ...[...new Set([roots.cli, ...cliRoots, ...orcaSessions.keys()])].map(root => ['cli', root] as const),
   ];
   for (const [surface, root] of locations) {
     if (!root) continue;
+    const owner = orcaSessions.get(root);
     const index = path.join(root, 'conversation_summaries.db'), directory = path.join(root, 'conversations');
     try {
       if (!regular(index)) continue;
       if (fs.existsSync(directory) && !fs.lstatSync(directory).isDirectory()) continue;
-      const stamp = agyStamp(index), old = indexes.get(index);
+      const stamp = agyStamp(index), cacheKey = owner ? root + ':' + owner : root, old = indexes.get(cacheKey);
       let rows = old?.rows ?? [];
       if (old?.stamp !== stamp) {
         try {
@@ -105,8 +120,9 @@ export function discoverAgySessions(roots: AgyRoots = agyRoots(), cliRoots: stri
             rows = db.prepare('SELECT conversation_id,' + optional.join(',') + ' FROM conversation_summaries').all();
           }
           finally { db.close(); }
-          if (indexes.size >= 8 && !indexes.has(index)) indexes.delete(indexes.keys().next().value!);
-          indexes.set(index, { stamp, rows });
+          if (owner) rows = conversationRows(rows, owner);
+          if (indexes.size >= 8 + orcaSessions.size && !indexes.has(cacheKey)) indexes.delete(indexes.keys().next().value!);
+          indexes.set(cacheKey, { stamp, rows });
         } catch { /* 活跃索引被短暂锁定时沿用上次成功读取的身份。 */ }
       }
       for (const row of rows) {
@@ -124,10 +140,15 @@ export function discoverAgySessions(roots: AgyRoots = agyRoots(), cliRoots: stri
         const info: SessionFile = { id, client: 'agy', surface, file, cwd: workspace(row.workspace_uris), model: '',
           updatedAt, size: stat.size, mtimeMs: stat.mtimeMs, lastUserAt, title: display(row.title) || '未命名对话',
           ...(typeof parentId === 'string' && agyId.test(parentId) && parentId !== id ? { parentId } : {}) };
-        const matches = byId.get(id) ?? [];
-        matches.push(info); byId.set(id, matches);
+        const target = owner ? isolated : byId;
+        const matches = target.get(id) ?? [];
+        matches.push(info); target.set(id, matches);
       }
     } catch { /* 相应客户端未安装或数据目录暂不可读。 */ }
+  }
+  // 续聊迁移可能保留原 CLI 副本。仅替换同 ID 的 CLI 记录，其他归属冲突仍排除。
+  for (const [id, matches] of isolated) {
+    byId.set(id, [...matches, ...(byId.get(id) ?? []).filter(file => file.surface !== 'cli')]);
   }
   return [...byId.values()].filter(matches => matches.length === 1).map(([info]) => info);
 }

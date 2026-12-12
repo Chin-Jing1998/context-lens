@@ -38,6 +38,7 @@ export function parseGooglePrices(document: string): Record<string, OfficialPric
   const models: Record<string, OfficialPrice> = Object.create(null);
   const headings = /^## Gemini (?:4 [A-Za-z]+|3\.[68] Flash)\s+\{% id="(gemini-(?:4-[a-z]+|3\.[68]-flash))" %\}[ \t]*$([\s\S]*?)(?=^## |$(?![\s\S]))/gm;
   for (const [, model, body] of document.matchAll(headings)) {
+    if (model === 'gemini-4-live') continue; // 实时音频模型不适用文本价格表。
     const tiers: Record<string, TierPrice> = Object.create(null);
     for (const [, name, tab] of body.matchAll(/\{% tab title="(Standard|Batch|Flex|Priority)" %\}([\s\S]*?)\{% \/tab %\}/g)) {
       tiers[name.toLowerCase()] = readTier(tab);

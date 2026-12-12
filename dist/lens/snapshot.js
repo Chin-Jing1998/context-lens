@@ -65,7 +65,7 @@ export class SessionCollector {
         if (refresh || Date.now() - this.scanned > 2000) {
             const extra = this.roots ? undefined : orcaAccountRoots();
             const files = [...claudeDesktopSessions.describe(discoverSessions(this.roots, extra)),
-                ...discoverAgySessions(this.roots ? this.roots.agy ?? {} : undefined, extra?.agy)];
+                ...discoverAgySessions(this.roots ? this.roots.agy ?? {} : undefined, extra?.agy, extra?.agySessions)];
             this.files = files.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
             this.scanned = Date.now();
         }

@@ -4,6 +4,14 @@ All notable changes to Context Lens are documented in this file. Earlier Claude 
 
 ## [Unreleased]
 
+## [0.14.5] - 2026-12-12
+
+### 修复
+
+- 适配 Orca 1.4.305 为 Antigravity 会话创建的独立目录，恢复模型、上下文用量、请求次数、费用和 MCP 调用统计。主会话与各级子会话按归属汇总，迁移前后的重复请求只计一次。
+- 补充 GPT-6.3 Astra 计价，适配 OpenAI 的 Batch、Flex 分表和 GPT-6.2 Ultrafast 费率切换规则。更新 Gemini 文本价格时跳过实时音频模型 Gemini 4 Live。
+- 修复 Codex 对话取消后计时仍在继续的问题。首轮在上报用量前取消时，保留已记录的上下文窗口容量。
+
 ## [0.14.4] - 2026-12-05
 
 ### 修复
