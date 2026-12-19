@@ -113,6 +113,14 @@ pub enum TimeFormatMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum PromptCacheFormat {
+    #[default]
+    Absolute,
+    Relative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum HourCycleMode {
     #[default]
     Auto,
@@ -198,10 +206,11 @@ pub enum HudElement {
     SessionTime,
     SessionTokens,
     Cost,
+    Compactions,
 }
 
 impl HudElement {
-    pub const ALL_NAMES: [&'static str; 16] = [
+    pub const ALL_NAMES: [&'static str; 17] = [
         "project",
         "addedDirs",
         "context",
@@ -218,6 +227,7 @@ impl HudElement {
         "sessionTime",
         "sessionTokens",
         "cost",
+        "compactions",
     ];
 
     pub const DEFAULT_ORDER: [HudElement; 14] = [
@@ -266,6 +276,7 @@ impl HudElement {
             "sessionTime" => Some(Self::SessionTime),
             "sessionTokens" => Some(Self::SessionTokens),
             "cost" => Some(Self::Cost),
+            "compactions" => Some(Self::Compactions),
             _ => None,
         }
     }
@@ -284,10 +295,13 @@ pub enum FirstLineSegment {
     Cost,
     Speed,
     Auth,
+    Compactions,
+    AgentCount,
+    WorkflowCount,
 }
 
 impl FirstLineSegment {
-    pub const ALL_NAMES: [&'static str; 10] = [
+    pub const ALL_NAMES: [&'static str; 13] = [
         "model",
         "project",
         "advisor",
@@ -298,6 +312,9 @@ impl FirstLineSegment {
         "cost",
         "speed",
         "auth",
+        "compactions",
+        "agentCount",
+        "workflowCount",
     ];
 }
 
@@ -334,6 +351,7 @@ pub struct GitStatusConfig {
     pub show_file_stats: bool,
     pub show_worktree: bool,
     pub branch_overflow: GitBranchOverflowMode,
+    pub protected_branches: Vec<String>,
     pub push_warning_threshold: u64,
     pub push_critical_threshold: u64,
 }
@@ -347,6 +365,7 @@ impl Default for GitStatusConfig {
             show_file_stats: false,
             show_worktree: false,
             branch_overflow: GitBranchOverflowMode::Truncate,
+            protected_branches: Vec::new(),
             push_warning_threshold: 0,
             push_critical_threshold: 0,
         }
@@ -416,19 +435,26 @@ pub struct DisplayConfig {
     pub show_agent_effort: bool,
     pub show_memory_usage: bool,
     pub show_prompt_cache: bool,
+    pub prompt_cache_format: PromptCacheFormat,
     pub show_cache_hit_rate: bool,
     pub show_session_tokens: bool,
+    pub show_last_turn_tokens: bool,
     pub show_lens: bool,
     pub show_terminal: bool,
     pub show_output_style: bool,
     pub show_session_start_date: bool,
     pub show_last_response_at: bool,
     pub show_compactions: bool,
+    pub show_agent_count: bool,
+    pub show_workflow_count: bool,
     pub merge_groups: Vec<Vec<HudElement>>,
     pub right_align: Vec<HudElement>,
     pub context_warning_threshold: f64,
     pub context_critical_threshold: f64,
     pub usage_threshold: f64,
+    pub usage_caution_threshold: f64,
+    pub usage_warning_threshold: f64,
+    pub usage_critical_threshold: f64,
     pub seven_day_threshold: f64,
     pub environment_threshold: f64,
     pub external_usage_path: String,
@@ -500,19 +526,26 @@ impl Default for DisplayConfig {
             show_agent_effort: false,
             show_memory_usage: false,
             show_prompt_cache: false,
+            prompt_cache_format: PromptCacheFormat::Absolute,
             show_cache_hit_rate: false,
             show_session_tokens: false,
+            show_last_turn_tokens: false,
             show_lens: false,
             show_terminal: false,
             show_output_style: false,
             show_session_start_date: false,
             show_last_response_at: false,
             show_compactions: false,
+            show_agent_count: false,
+            show_workflow_count: false,
             merge_groups: vec![vec![HudElement::Context, HudElement::Usage]],
             right_align: vec![],
             context_warning_threshold: 70.0,
             context_critical_threshold: 85.0,
             usage_threshold: 0.0,
+            usage_caution_threshold: 0.0,
+            usage_warning_threshold: 75.0,
+            usage_critical_threshold: 90.0,
             seven_day_threshold: 80.0,
             environment_threshold: 0.0,
             external_usage_path: String::new(),
@@ -548,6 +581,7 @@ pub struct HudColorOverrides {
     pub usage: HudColorValue,
     pub warning: HudColorValue,
     pub usage_warning: HudColorValue,
+    pub usage_caution: HudColorValue,
     pub critical: HudColorValue,
     pub model: HudColorValue,
     pub project: HudColorValue,
@@ -566,6 +600,7 @@ impl Default for HudColorOverrides {
             usage: HudColorValue::named("brightBlue"),
             warning: HudColorValue::named("yellow"),
             usage_warning: HudColorValue::named("brightMagenta"),
+            usage_caution: HudColorValue::named("yellow"),
             critical: HudColorValue::named("red"),
             model: HudColorValue::named("cyan"),
             project: HudColorValue::named("yellow"),
@@ -673,6 +708,7 @@ enum RuleKind {
         known: &'static [&'static str],
         non_empty: bool,
     },
+    BranchNames,
     MergeGroups,
     Clamp {
         min: f64,
@@ -695,6 +731,7 @@ impl RuleKind {
             RuleKind::PathLevels => json_list(&[json!(1), json!(2), json!(3), json!("full")]),
             RuleKind::MaxWidth => "a positive number, or null".to_owned(),
             RuleKind::Names { known, .. } => format!("a list of {}", str_list(known)),
+            RuleKind::BranchNames => "a list of branch names".to_owned(),
             RuleKind::MergeGroups => format!(
                 "a list of groups, each 2 or more of {}, each element in one group",
                 str_list(&HudElement::ALL_NAMES)
@@ -715,7 +752,10 @@ impl RuleKind {
     }
 
     const fn free_text(self) -> bool {
-        matches!(self, RuleKind::Text(_) | RuleKind::UsagePath)
+        matches!(
+            self,
+            RuleKind::Text(_) | RuleKind::UsagePath | RuleKind::BranchNames
+        )
     }
 
     /// Normalize a raw value against `fallback`. Returns `None` if `fallback` is sentinel (`None`).
@@ -774,6 +814,25 @@ impl RuleKind {
                 } else {
                     fb()
                 }
+            }
+            RuleKind::BranchNames => {
+                let Some(arr) = v.as_array() else {
+                    return fb();
+                };
+                let mut seen = HashSet::new();
+                let mut kept = Vec::new();
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let cleaned = truncate_string(sanitize_display_text(s).trim(), 100, "");
+                        if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
+                            kept.push(Value::String(cleaned));
+                            if kept.len() >= 20 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Some(Value::Array(kept))
             }
             RuleKind::MergeGroups => {
                 let Some(arr) = v.as_array() else {
@@ -909,6 +968,7 @@ fn rule_for(key_path: &str, fallback: &Value) -> Option<RuleKind> {
             non_empty: false,
         }),
         "gitStatus.branchOverflow" => Some(RuleKind::OneOfStr(&["truncate", "wrap"])),
+        "gitStatus.protectedBranches" => Some(RuleKind::BranchNames),
         "gitStatus.pushWarningThreshold" | "gitStatus.pushCriticalThreshold" => {
             Some(RuleKind::FloorAtLeastZero)
         }
@@ -943,6 +1003,9 @@ fn rule_for(key_path: &str, fallback: &Value) -> Option<RuleKind> {
         "display.contextWarningThreshold"
         | "display.contextCriticalThreshold"
         | "display.usageThreshold"
+        | "display.usageCautionThreshold"
+        | "display.usageWarningThreshold"
+        | "display.usageCriticalThreshold"
         | "display.sevenDayThreshold"
         | "display.environmentThreshold" => Some(RuleKind::Clamp {
             min: 0.0,
@@ -964,6 +1027,7 @@ fn rule_for(key_path: &str, fallback: &Value) -> Option<RuleKind> {
             "elapsed",
             "elapsedAndAbsolute",
         ])),
+        "display.promptCacheFormat" => Some(RuleKind::OneOfStr(&["absolute", "relative"])),
         "display.hourCycle" => Some(RuleKind::OneOfStr(&["auto", "h11", "h12", "h23", "h24"])),
         "display.autoCompactWindow" => Some(RuleKind::PositiveIntOrNull),
         "display.contextDetailMode" => Some(RuleKind::OneOfStr(&[
@@ -1009,7 +1073,7 @@ fn collect_keys(defaults: &Map<String, Value>, prefix: &str, out: &mut Vec<Confi
 /// Every config key with its default and accepted value description, in `DEFAULT_CONFIG` order.
 pub fn config_keys() -> Vec<ConfigKeyMeta> {
     let defaults = default_config_json();
-    let mut out = Vec::with_capacity(115);
+    let mut out = Vec::with_capacity(120);
     collect_keys(&defaults, "", &mut out);
     out
 }
@@ -1184,14 +1248,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_has_all_111_keys() {
+    fn default_config_has_all_120_keys() {
         let keys = config_keys();
-        assert_eq!(keys.len(), 111);
+        assert_eq!(keys.len(), 120);
         assert!(!HudConfig::default().display.show_terminal);
         assert_eq!(
             HudConfig::default().display.compact_context_format,
             CompactContextFormat::Minimal
         );
+    }
+
+    #[test]
+    fn validates_protected_branches() {
+        assert!(check_value("gitStatus.protectedBranches", &json!(["main", "master"])).is_none());
+        assert!(check_value("gitStatus.protectedBranches", &json!("main")).is_some());
+        let raw: Map<String, Value> = serde_json::from_value(json!({
+            "gitStatus": { "protectedBranches": [" main ", "main", "", 42, "release"] }
+        }))
+        .unwrap_or_default();
+        let cfg = merge_config(&raw);
+        assert_eq!(cfg.git_status.protected_branches, vec!["main", "release"]);
     }
 
     #[test]

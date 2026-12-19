@@ -16,7 +16,9 @@ fn format_context_value(ctx: ContextUsage, mode: ContextValueMode) -> String {
     match mode {
         ContextValueMode::Tokens => ratio,
         ContextValueMode::Both => {
-            if ctx.size > 0 {
+            if ctx.other_window {
+                format!("{}% ({})", ctx.percent, format_tokens(ctx.tokens))
+            } else if ctx.size > 0 {
                 format!("{}% ({ratio})", ctx.percent)
             } else {
                 format!("{}%", ctx.percent)

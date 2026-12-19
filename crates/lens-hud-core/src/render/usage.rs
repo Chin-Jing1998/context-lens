@@ -1,7 +1,7 @@
 use crate::config::TimeFormatMode;
 use crate::i18n::{MessageKey, t};
 use crate::parsers::{FIVE_HOUR_WINDOW_MS, SEVEN_DAY_WINDOW_MS, UsagePace, resolve_usage_paces};
-use crate::render::colors::{critical, format_quota_percent, label, quota_bar};
+use crate::render::colors::{critical, format_quota_percent, label, quota_bar, quota_thresholds};
 use crate::render::parts::{LabelAlign, bar_label};
 use crate::render::time::{
     SimpleResetFormat, format_reset_time, format_window_time, limit_time_format, wall_clock,
@@ -23,7 +23,8 @@ fn format_window(f: &Frame<'_>, layout: Layout, w: UsageWindow<'_>, align: Label
     let display = &f.ctx.config.display;
     let colors = &f.ctx.config.colors;
     let time_format = display.time_format;
-    let percent = format_quota_percent(w.percent, colors, display.usage_value, w.pace);
+    let thresholds = quota_thresholds(display);
+    let percent = format_quota_percent(w.percent, colors, display.usage_value, w.pace, thresholds);
     let reset = format_window_time(
         w.reset_at_ms,
         w.window_ms,
@@ -83,7 +84,13 @@ fn format_window(f: &Frame<'_>, layout: Layout, w: UsageWindow<'_>, align: Label
         };
         let body = format!(
             "{} {percent}{suffix}",
-            quota_bar(w.percent.unwrap_or(0), f.bar_width, colors, w.pace)
+            quota_bar(
+                w.percent.unwrap_or(0),
+                f.bar_width,
+                colors,
+                w.pace,
+                thresholds
+            )
         );
         if w.force_label {
             format!("{styled_label} {body}")
@@ -253,7 +260,9 @@ pub fn usage_parts(f: &Frame<'_>, layout: Layout, align: LabelAlign) -> Option<V
                 reset_at_ms: usage.five_hour_reset_at_ms,
                 window_ms: FIVE_HOUR_WINDOW_MS,
                 pace: paces.five_hour,
-                force_label: false,
+                force_label: !compact
+                    && !align.align
+                    && (paces.show_seven_day || !scoped.is_empty()),
                 duration_label: None,
             },
             align,

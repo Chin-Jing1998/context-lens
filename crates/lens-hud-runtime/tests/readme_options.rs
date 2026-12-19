@@ -21,7 +21,7 @@ fn documented_keys(markdown: &str) -> Vec<String> {
 }
 
 #[test]
-fn both_readmes_document_exactly_the_111_config_keys() {
+fn both_readmes_document_exactly_the_120_config_keys() {
     let root = repo_root();
     let mut expected: Vec<String> = config_keys().into_iter().map(|k| k.key).collect();
     expected.sort();

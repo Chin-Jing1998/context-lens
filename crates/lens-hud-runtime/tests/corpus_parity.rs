@@ -121,7 +121,7 @@ impl Read for StallingReader {
 }
 
 #[test]
-fn all_22_corpus_cases_hold_in_pure_rust() {
+fn all_corpus_cases_hold_in_pure_rust() {
     let dir = repo_root().join("tests").join("corpus");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("read tests/corpus")
@@ -130,7 +130,11 @@ fn all_22_corpus_cases_hold_in_pure_rust() {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "corpus directory must not be empty");
+    assert!(
+        files.len() >= 25,
+        "corpus directory must contain at least 25 cases, found {}",
+        files.len()
+    );
 
     let mut failures = Vec::new();
     for file in files {

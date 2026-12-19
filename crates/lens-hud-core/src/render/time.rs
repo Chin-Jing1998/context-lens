@@ -41,6 +41,15 @@ fn format_duration_remaining(ms: i64) -> String {
     }
 }
 
+/// `4m`, `1h 5m`, or `35s` once under a minute is left.
+pub fn format_time_left(ms: i64) -> String {
+    if ms <= 59_000 {
+        format!("{}s", ((ms + 999) / 1000).max(0))
+    } else {
+        format_duration_remaining(ms)
+    }
+}
+
 fn format_clock_time(
     hour24: u32,
     minute: u32,

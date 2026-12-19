@@ -78,14 +78,14 @@ context-lens codex
 
 | 选项 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `language` | `en` \| `zh` \| `zh-Hans` \| `zh-Hant` \| `zh-TW` | `en` | HUD 标签语言。设为 `zh` 或 `zh-Hans` 启用简体中文，设为 `zh-Hant` 或 `zh-TW` 启用繁体中文 |
+| `language` | `en` \| `zh` \| `zh-Hans` \| `zh-Hant` \| `zh-TW` \| `pt-BR` | `en` | HUD 标签语言。设为 `zh` 或 `zh-Hans` 启用简体中文，`zh-Hant` 或 `zh-TW` 启用繁体中文，`pt-BR` 启用巴西葡萄牙语 |
 | `lineLayout` | string | `expanded` | 布局：`expanded`（多行）或 `compact`（单行） |
 | `showSeparators` | boolean | false | 在 `compact` 布局中，在会话行与活动行之间画一条分隔线 |
 | `pathLevels` | 1-3 \| `full` | 1 | 项目路径显示的目录层级数，或设为 `full` 显示完整绝对路径 |
 | `maxWidth` | number \| `null` | `null` | 可选的回退宽度，仅在终端宽度检测完全失败时使用 |
 | `forceMaxWidth` | boolean | false | 当设置了 `maxWidth` 时始终使用它，即使终端宽度检测返回更小的值 |
-| `elementOrder` | string[] | `["project","addedDirs","context","usage","promptCache","cacheHitRate","memory","environment","tools","skills","mcp","agents","todos","sessionTime"]` | 展开模式下元素的顺序。省略的条目在展开模式下隐藏。现有配置会保留其显式顺序直到更新。`sessionTokens` 不在默认顺序中：加入后即可像其他元素一样放置 `display.showSessionTokens` 的摘要，例如与 `project` 放进同一个 `display.mergeGroups` 分组。未加入时，它仍单独显示在最后一行。`cost` 同理：未加入时，费用仍显示在第一行（可用 `projectLineOrder` 调整位置）；加入后，它成为独立元素，例如在 `elementOrder` 中依次放入 `"context","usage","cost"`，并在 `display.mergeGroups` 中使用 `["context","usage","cost"]`，即可把它放在上下文和用量旁边。 |
-| `projectLineOrder` | string[] | `[]` | 可选的首行片段前置顺序，适用于两种布局。可见性仍由 `display.show*` 控制；省略的片段保持渲染器原有顺序。例如 `["project","model"]` 会将项目和 Git 放到模型徽标之前 |
+| `elementOrder` | string[] | `["project","addedDirs","context","usage","promptCache","cacheHitRate","memory","environment","tools","skills","mcp","agents","todos","sessionTime"]` | 展开模式下元素的顺序。省略的条目在展开模式下隐藏。现有配置会保留其显式顺序直到更新。`sessionTokens` 不在默认顺序中：加入后即可像其他元素一样放置 `display.showSessionTokens` 的摘要，例如与 `project` 放进同一个 `display.mergeGroups` 分组。未加入时，它仍单独显示在最后一行。`cost` 同理：未加入时，费用仍显示在第一行（可用 `projectLineOrder` 调整位置）；加入后，它成为独立元素，例如在 `elementOrder` 中依次放入 `"context","usage","cost"`，并在 `display.mergeGroups` 中使用 `["context","usage","cost"]`，即可把它放在上下文和用量旁边。`compactions`（`display.showCompactions` 计数）与 `sessionTokens` 相同：未加入时停留在最后一行，加入后按指定位置及 `display.mergeGroups` 分组渲染。 |
+| `projectLineOrder` | string[] | `[]` | 可选的首行片段前置顺序，适用于两种布局。可见性仍由 `display.show*` 控制；省略的片段保持渲染器原有顺序。例如 `["project","model"]` 会将项目和 Git 放到模型徽标之前。紧凑布局下可列出 `compactions` 调整压缩计数位置；`agentCount` 与 `workflowCount` 用于放置运行中计数 |
 | `display.mergeGroups` | string[][] | `[["context","usage"]]` | 展开模式下相邻时应共享一行的元素分组。设为 `[]` 可禁用合并行 |
 | `display.rightAlign` | string[] | `[]` | 以合并行中第一个列出的元素作为右对齐后缀的起点，保持 `elementOrder` 并用空格填充间隔。锚点必须位于实际合并渲染的 `display.mergeGroups` 分组中。终端宽度未知、锚点位于首位或空间不足时回退到普通的 ` │ ` 连接。分组为 `["project","context","usage"]` 时设为 `["context"]`，项目/git 保持在左侧，context 与 usage 靠右对齐。 |
 | `gitStatus.enabled` | boolean | true | 在 HUD 中显示 git 分支 |
@@ -95,6 +95,7 @@ context-lens codex
 | `gitStatus.pushCriticalThreshold` | number | 0 | 当未推送提交数达到此值时，用严重色显示 ahead 计数（`0` 表示禁用） |
 | `gitStatus.showFileStats` | boolean | false | 显示文件变更数量 `!M +A ✘D ?U` |
 | `gitStatus.showWorktree` | boolean | false | 在关联的 git worktree 中，于分支后显示其名称，例如 `git:(feat/x) ⎇ feat-x` |
+| `gitStatus.protectedBranches` | string[] | `[]` | 需要重点警示的分支名列表，例如 `["main", "master"]`。处于所列分支时以严重色显示 `🚨main🚨`，精确匹配分支名 |
 | `gitStatus.branchOverflow` | `truncate` \| `wrap` | `truncate` | 保持当前截断行为，或在可能时让 git 块以自己的换行边界单独换到下一行 |
 | `jjStatus.enabled` | boolean | false | 显式启用 jj（Jujutsu）状态。启用后若找到真实的 `.jj` 目录，该仓库将显示 jj 而不是 git，二者不会同时运行 |
 | `jjStatus.showDirty` | boolean | true | 当 jj 工作副本提交与其父提交不同时显示 `*` |
@@ -122,7 +123,7 @@ context-lens codex
 | `display.showWeeklyCost` | boolean | false | 显示自每周额度窗口开始以来的累计花费，格式为 `Week $123.45`，与 `showDailyCost` 使用同一账本。仅订阅用户可用：需要 7 天用量窗口 |
 | `display.weeklyCostPeriod` | string | `"quota"` | 按 7 天配额窗口统计费用，或指定 `monday` 至 `sunday` 中的一天，以该日本地零点起算。 |
 | `display.showOutputStyle` | boolean | false | 显示当前输出风格，格式为 `style: <名称>` |
-| `display.showDuration` | boolean | false | 显示会话已运行的时长，例如 `⏱️ 5m` |
+| `display.showDuration` | boolean | false | 显示会话已运行的时长，例如 `⏱ 5m` |
 | `display.showSpeed` | boolean | false | 显示最近一次响应的输出 Token 速度 `out: 42.1 tok/s` |
 | `display.showUsage` | boolean | true | 显示 Claude 订阅用户的使用率限制（可用时） |
 | `display.usageDetailMode` | `always` \| `threshold` \| `never` | `threshold` | 显示用量重置倒计时的时机：始终显示、仅在达到 `usageThreshold` 时显示或从不显示 |
@@ -136,6 +137,9 @@ context-lens codex
 | `display.hourCycle` | `auto` \| `h11` \| `h12` \| `h23` \| `h24` | `auto` | 墙钟重置时间（`absolute`/`both`/`elapsedAndAbsolute` 模式）的时制。`auto` 跟随系统区域设置；`h23` 强制使用 24 小时制（`14:30`），不受区域设置影响 |
 | `display.showClockSeconds` | boolean | false | 在墙钟重置时间中显示秒数，如 `at 14:30:07` |
 | `display.usageThreshold` | 0-100 | 0 | 任一窗口达到此百分比前隐藏使用率（0 = 始终显示） |
+| `display.usageCautionThreshold` | 0-100 | 0 | 使用率进度条和百分比切换为注意色（`colors.usageCaution`）的阈值，位于警告段下方（`0` 表示禁用） |
+| `display.usageWarningThreshold` | 0-100 | 75 | 使用率进度条和百分比切换为使用率警告色的百分比（消耗速率预警仍可提升颜色级别） |
+| `display.usageCriticalThreshold` | 0-100 | 90 | 使用率进度条和百分比切换为严重色的百分比（消耗速率预警仍可提升颜色级别） |
 | `display.sevenDayThreshold` | 0-100 | 80 | 当 7 天使用率 ≥ 阈值时显示（0 = 始终显示） |
 | `display.externalUsagePath` | string | `""` | 可选的本地使用率快照文件**绝对路径**。支持开头的 `~` 和 `${VAR}`。相对路径会被忽略。stdin `rate_limits` 存在时会附加 `balance_label`，并在 stdin 缺少 `model_scoped` 窗口时用快照补齐；stdin 窗口缺失时可整体作为回退 |
 | `display.externalUsageWritePath` | string | `""` | 可选的绝对 `.json` 路径，父目录必须已存在。支持开头的 `~` 和 `${VAR}`。当 stdin `rate_limits` 存在时，Context Lens 会写入私有权限快照供其他本地工具读取。相对路径、非 json 文件和缺失父目录会被忽略 |
@@ -154,9 +158,10 @@ context-lens codex
 | `display.showTodos` | boolean | false | 显示待办进度行 |
 | `display.showSessionName` | boolean | false | 显示会话名称：`/rename` 设置的名称，或 Claude Code 生成的标题 |
 | `display.showSessionTokens` | boolean | false | 显示本会话累计的 token 总量，例如 `Tokens 262k (in: 6k, out: 2k, cache: 254k)` |
+| `display.showLastTurnTokens` | boolean | false | 显示最近一轮用户提问以来的词元用量，例如 `上一轮 48k`。与 `display.showSessionTokens` 摘要并列显示，也可单独开启 |
 | `display.defaultHideSessionTokens` | boolean | true | 即使 `showSessionTokens` 为 true 也隐藏 session token 摘要行；设为 `false` 以显示 |
 | `display.showLens` | boolean | false | showTerminal 开启时显示完整分类、主会话及子代理累计和费用；实时采集独立运行。 |
-| `display.showAuth` | boolean | false | 在第一行末尾显示当前登录的认证方式（订阅计划），例如 `Claude Max 20x`。来自 `~/.claude.json`（或覆盖配置目录时的 `$CLAUDE_CONFIG_DIR/.claude.json`）的 `oauthAccount`；无 OAuth 但设置了 `ANTHROPIC_API_KEY` 时显示 `API Key` |
+| `display.showAuth` | boolean | false | 在第一行末尾显示当前登录的认证方式（订阅计划），例如 `Claude Max 20x`。来自 `~/.claude.json`（或覆盖配置目录时的 `$CLAUDE_CONFIG_DIR/.claude.json`）的 `oauthAccount`；只要设置了 `ANTHROPIC_API_KEY`，即使同时存在 OAuth 登录也显示 `API Key` |
 | `display.showAuthUser` | boolean | false | 在认证方式旁显示已登录账号（邮箱本地部分，回退到资料显示名） |
 | `display.authUserFullEmail` | boolean | `false` | 启用 `display.showAuthUser` 时显示完整邮箱地址。 |
 | `display.authUserLength` | number | `8` | 账号名截断前的最大字符数，超出以 `…` 截断。`0` 显示全名 |
@@ -166,6 +171,8 @@ context-lens codex
 | `display.showLastResponseAt` | boolean | false | 显示最后一次 assistant 响应写入的时间距现在多久 |
 | `display.showCompactions` | boolean | false | 显示本会话已发生的上下文压缩次数（手动 `/compact` 或自动压缩），从 transcript 的 `compact_boundary` 记录计数，例如 `压缩次数: 2`。第一次压缩前不显示 |
 | `display.showCompactionsOnlyWhenPresent` | boolean | true | 压缩次数为零时隐藏压缩指示器 |
+| `display.showAgentCount` | boolean | false | 在首行显示本会话仍在运行的子代理数量（含 0），例如 `代理: 2`。统计全部未结束子代理（不限于活动行显示的最近几条），超过 12 小时未结束的记录不再计入 |
+| `display.showWorkflowCount` | boolean | false | 在首行显示本会话仍在运行的工作流数量（含 0），例如 `工作流: 1`。超过 12 小时未结束的记录不再计入 |
 | `display.showGitFilesInCompact` | boolean | false | 在 compact 布局中显示最近变更的 git 文件行（expanded 布局始终显示） |
 | `display.showEffortLevel` | boolean | false | 在模型徽章中显示当前推理力度。Ultracode 渲染为 `ultracode(xhigh)`，从会话 transcript 检测，因此能跟踪运行时的 `/effort` 变更 |
 | `display.effortFormat` | `full` \| `symbol` \| `text` | `full` | `showEffortLevel` 开启时的渲染方式：符号加级别文本（`◑ high`）、仅符号（`◑`）、或仅级别文本（`high`）。`symbol` 下 Ultracode 仍保持完整的 `◕ ultracode(xhigh)`，以免丢失标记；没有已知符号的级别回退到级别文本 |
@@ -173,6 +180,7 @@ context-lens codex
 | `display.showClaudeCodeVersion` | boolean | false | 显示当前运行的 Claude Code 版本，如 `CC v2.1.81` |
 | `display.showMemoryUsage` | boolean | false | 在展开布局中显示近似系统 RAM 使用行 |
 | `display.showPromptCache` | boolean | false | 显示主会话 prompt cache 的过期时刻 |
+| `display.promptCacheFormat` | `absolute` \| `relative` | `absolute` | 提示词缓存过期时间的显示格式：`absolute` 显示到期时钟（`缓存 ⏱ 至 14:30`），`relative` 显示剩余时间（`缓存 ⏱ 4m`，最后 1 分钟显示秒数）；配合 `statusLine.refreshInterval` 可在轮次间自动刷新 |
 | `display.showCacheHitRate` | boolean | false | 以 `Cache hit X%` 形式显示本会话的 prompt cache 命中率 |
 | `display.customLine` | string | `""` | 显示在第一行的自定义文字（最多 80 个字符） |
 | `display.customLinePosition` | `first` \| `last` | `last` | 自定义文字放在第一行的开头还是结尾 |
@@ -180,6 +188,7 @@ context-lens codex
 | `colors.usage` | 颜色值 | `brightBlue` | 使用率进度条和低于警告阈值时百分比的颜色 |
 | `colors.warning` | 颜色值 | `yellow` | 上下文阈值和使用率警告文本的警告颜色 |
 | `colors.usageWarning` | 颜色值 | `brightMagenta` | 使用率进度条和接近阈值时百分比的警告颜色 |
+| `colors.usageCaution` | 颜色值 | `yellow` | 使用率从 `display.usageCautionThreshold` 至警告阈值区间的注意颜色 |
 | `colors.critical` | 颜色值 | `red` | 达到限制状态和严重阈值的颜色 |
 | `colors.model` | 颜色值 | `cyan` | 模型徽章颜色，如 `[Opus]` |
 | `colors.project` | 颜色值 | `yellow` | 项目路径的颜色 |

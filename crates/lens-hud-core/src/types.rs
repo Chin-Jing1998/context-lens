@@ -222,6 +222,19 @@ pub struct AgentEntry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OpenTaskKind {
+    Agent,
+    Workflow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTask {
+    pub kind: OpenTaskKind,
+    pub start_time_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HudTodoStatus {
     Pending,
@@ -281,10 +294,14 @@ pub struct TranscriptData {
     pub mcp_servers: Vec<String>,
     pub mcp_errors: Vec<String>,
     pub agents: Vec<AgentEntry>,
+    #[serde(default)]
+    pub open_tasks: Vec<OpenTask>,
     pub todos: Vec<TodoItem>,
     pub session_start_ms: Option<i64>,
     pub last_assistant_response_at_ms: Option<i64>,
     pub session_tokens: Option<SessionTokenUsage>,
+    #[serde(default)]
+    pub last_turn_tokens: Option<SessionTokenUsage>,
     pub compaction_count: u64,
     pub context_tokens: Option<u64>,
     pub advisor_model: Option<String>,

@@ -7,9 +7,9 @@ use crate::render::lines::{
     session_time_line,
 };
 use crate::render::parts::{
-    LabelAlign, Part, advisor_part, auth_part, compactions_part, cost_part, custom_line_part,
-    duration_part, extra_part, model_badge, order_parts, project_parts, session_name_part,
-    session_tokens_summary, speed_part, version_part,
+    LabelAlign, Part, advisor_part, agent_count_part, auth_part, compactions_part, cost_part,
+    custom_line_part, duration_part, extra_part, model_badge, order_parts, project_parts,
+    session_name_part, session_tokens_summary, speed_part, version_part, workflow_count_part,
 };
 use crate::render::usage::usage_parts;
 use crate::render::vcs::git_files_line;
@@ -38,6 +38,11 @@ fn project_line(f: &Frame<'_>) -> Option<String> {
     add(session_name_part(f), Some(FirstLineSegment::SessionName));
     add(version_part(f), Some(FirstLineSegment::Version));
     add(extra_part(f), Some(FirstLineSegment::Extra));
+    add(agent_count_part(f), Some(FirstLineSegment::AgentCount));
+    add(
+        workflow_count_part(f),
+        Some(FirstLineSegment::WorkflowCount),
+    );
     add(duration_part(f), Some(FirstLineSegment::Duration));
     if !f.ctx.config.element_order.contains(&HudElement::Cost) {
         add(cost_part(f), Some(FirstLineSegment::Cost));
@@ -64,15 +69,13 @@ fn element_line(f: &Frame<'_>, element: HudElement, align: LabelAlign) -> Option
         HudElement::Environment => environment_line(f),
         HudElement::SessionTime => session_time_line(f),
         HudElement::SessionTokens => {
-            if f.ctx.config.display.show_session_tokens
-                && !f.ctx.config.display.default_hide_session_tokens
-            {
-                session_tokens_summary(f, t(f.lang(), MessageKey::LabelTokens))
-            } else {
-                None
-            }
+            session_tokens_summary(f, t(f.lang(), MessageKey::LabelTokens))
         }
         HudElement::Cost => cost_part(f),
+        HudElement::Compactions => compactions_part(f).filter(|_| {
+            !f.ctx.config.display.show_compactions_only_when_present
+                || f.ctx.transcript.compaction_count > 0
+        }),
         other => activity_line(f, other),
     }
 }
@@ -247,9 +250,8 @@ pub fn expanded_lines(f: &Frame<'_>) -> Vec<String> {
     {
         lines.push(tokens);
     }
-    if let Some(compactions) = compactions_part(f)
-        && (!f.ctx.config.display.show_compactions_only_when_present
-            || f.ctx.transcript.compaction_count > 0)
+    if !order.contains(&HudElement::Compactions)
+        && let Some(compactions) = element_line(f, HudElement::Compactions, LabelAlign::default())
     {
         lines.push(compactions);
     }

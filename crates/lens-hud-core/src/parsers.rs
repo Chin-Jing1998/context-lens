@@ -51,6 +51,7 @@ pub struct ContextUsage {
     pub percent: u64,
     pub tokens: u64,
     pub size: u64,
+    pub other_window: bool,
 }
 
 fn clamp_round_percent(v: f64) -> u64 {
@@ -98,6 +99,7 @@ pub fn get_context_usage(
             percent: clamp_round_percent((tokens as f64 / acw as f64) * 100.0),
             tokens,
             size: acw,
+            other_window: false,
         };
     }
     let size = nonneg_u64(
@@ -113,10 +115,15 @@ pub fn get_context_usage(
         && native.is_finite()
         && native > 0.0
     {
+        let other_window = live > 0
+            && size > 0
+            && native >= 5.0
+            && ((live as f64) * 100.0) / native < (size as f64) * 0.8;
         return ContextUsage {
             percent: clamp_round_percent(native),
             tokens,
             size,
+            other_window,
         };
     }
     let percent = if size > 0 {
@@ -128,6 +135,7 @@ pub fn get_context_usage(
         percent,
         tokens,
         size,
+        other_window: false,
     }
 }
 

@@ -1,12 +1,12 @@
-use crate::config::{AddedDirsLayout, LineLayoutType};
+use crate::config::{AddedDirsLayout, LineLayoutType, PromptCacheFormat};
 use crate::i18n::{MessageKey, t};
 use crate::parsers::stdin_text;
 use crate::render::Frame;
 use crate::render::colors::{
-    critical, dim, get_context_color, get_quota_color, label, quota_bar, warning,
+    QuotaThresholds, critical, dim, get_context_color, get_quota_color, label, quota_bar, warning,
 };
 use crate::render::parts::{LabelAlign, added_dirs, bar_label, config_count_parts};
-use crate::render::time::{format_absolute_time, format_ago, wall_clock};
+use crate::render::time::{format_absolute_time, format_ago, format_time_left, wall_clock};
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use lens_types::ansi::RESET;
 use lens_types::{display_label, format_bytes};
@@ -103,8 +103,9 @@ pub fn prompt_cache_line(f: &Frame<'_>) -> Option<String> {
             _ => 300,
         };
         let warn_ms = (ttl_secs / 5).max(60) * 1000;
-        let until = format!(
-            "⏱ {}",
+        let when = if display.prompt_cache_format == PromptCacheFormat::Relative {
+            format_time_left(remaining_ms)
+        } else {
             format_absolute_time(
                 expires_at_ms,
                 f.now_ms,
@@ -113,7 +114,8 @@ pub fn prompt_cache_line(f: &Frame<'_>) -> Option<String> {
                 f.lang(),
                 &f.ctx.clock,
             )
-        );
+        };
+        let until = format!("⏱ {when}");
         if remaining_ms <= warn_ms {
             warning(&until, colors)
         } else {
@@ -213,10 +215,16 @@ pub fn memory_line(f: &Frame<'_>, align: LabelAlign) -> Option<String> {
     );
     let pct = format!(
         "{}{}%{RESET}",
-        get_quota_color(mem.used_percent, colors, None),
+        get_quota_color(mem.used_percent, colors, None, QuotaThresholds::default()),
         mem.used_percent
     );
-    let bar = quota_bar(mem.used_percent, f.bar_width, colors, None);
+    let bar = quota_bar(
+        mem.used_percent,
+        f.bar_width,
+        colors,
+        None,
+        QuotaThresholds::default(),
+    );
     Some(format!(
         "{prefix} {bar} {} / {} ({pct})",
         format_bytes(mem.used_bytes),

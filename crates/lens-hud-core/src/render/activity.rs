@@ -79,12 +79,23 @@ fn tools_line(f: &Frame<'_>) -> Option<String> {
     let mut parts: Vec<String> = running[start..]
         .iter()
         .map(|t| {
-            let target = t
+            let shown = t
                 .target
                 .as_deref()
                 .filter(|s| !s.is_empty())
-                .map(|s| label(&format!(": {}", shorten_path(s, 20)), colors))
+                .map(|s| {
+                    if t.name == "Bash" {
+                        truncate_string(&sanitize_display_text(s), 20, "...")
+                    } else {
+                        shorten_path(s, 20)
+                    }
+                })
                 .unwrap_or_default();
+            let target = if shown.is_empty() {
+                String::new()
+            } else {
+                label(&format!(": {shown}"), colors)
+            };
             format!(
                 "{} {}{target}",
                 yellow("◐"),

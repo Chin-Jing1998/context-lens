@@ -1,9 +1,9 @@
 use crate::config::{ConfigKeyMeta, config_keys};
 
-const DESCRIPTIONS: [(&str, &str); 111] = [
+const DESCRIPTIONS: [(&str, &str); 120] = [
     (
         "language",
-        "HUD label language. Use `zh` or `zh-Hans` for Simplified Chinese and `zh-Hant` or `zh-TW` for Traditional Chinese.",
+        "HUD label language. Use `zh` or `zh-Hans` for Simplified Chinese and `zh-Hant` or `zh-TW` for Traditional Chinese, and `pt-BR` for Brazilian Portuguese.",
     ),
     (
         "lineLayout",
@@ -27,11 +27,11 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
     ),
     (
         "elementOrder",
-        "Expanded-mode element order. Omit entries to hide them in expanded mode. Existing configs keep their explicit order until updated. `sessionTokens` isn't in the default order: add it to place the `display.showSessionTokens` summary like any other element, for example in a `display.mergeGroups` group with `project`. Left out, it stays on its own last line. `cost` works the same way: left out, the cost segment stays on the first line (where `projectLineOrder` can move it); added, it becomes its own element, for example `\"context\",\"usage\",\"cost\"` in `elementOrder` with `[\"context\",\"usage\",\"cost\"]` in `display.mergeGroups` puts it beside context and usage.",
+        "Expanded-mode element order. Omit entries to hide them in expanded mode. Existing configs keep their explicit order until updated. `sessionTokens` isn't in the default order: add it to place the `display.showSessionTokens` summary like any other element, for example in a `display.mergeGroups` group with `project`. Left out, it stays on its own last line. `cost` works the same way: left out, the cost segment stays on the first line (where `projectLineOrder` can move it); added, it becomes its own element, for example `\"context\",\"usage\",\"cost\"` in `elementOrder` with `[\"context\",\"usage\",\"cost\"]` in `display.mergeGroups` puts it beside context and usage. `compactions` (the `display.showCompactions` count) works like `sessionTokens`: left out, it stays on its own last line; added, it takes its place, for example in a `[\"context\",\"compactions\",\"usage\"]` group.",
     ),
     (
         "projectLineOrder",
-        "Optional leading order of segments *within* the first line, in both layouts. Visibility stays with the `display.show*` flags, and omitted segments retain their existing renderer order. `model` covers provider + model + effort (plus the context bar in compact mode); `project` covers path + added dirs + git as one segment. Example: `[\"project\",\"model\"]` puts the project/git block before the model badge.",
+        "Optional leading order of segments *within* the first line, in both layouts. Visibility stays with the `display.show*` flags, and omitted segments retain their existing renderer order. `model` covers provider + model + effort (plus the context bar in compact mode); `project` covers path + added dirs + git as one segment. Example: `[\"project\",\"model\"]` puts the project/git block before the model badge. `compactions` (the `display.showCompactions` count) can only be ordered this way in the compact layout; in the expanded layout, place it with `elementOrder`.",
     ),
     (
         "display.mergeGroups",
@@ -62,6 +62,10 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
     (
         "gitStatus.showWorktree",
         "In a linked git worktree, show its name after the branch, e.g. `git:(feat/x) ⎇ feat-x`",
+    ),
+    (
+        "gitStatus.protectedBranches",
+        "Branch names to flag, e.g. `[\"main\", \"master\"]`. On a listed branch the name shows as `🚨main🚨` in the critical color. Names match exactly. Empty by default",
     ),
     (
         "gitStatus.branchOverflow",
@@ -191,7 +195,7 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
     ),
     (
         "display.showDuration",
-        "Show how long the session has been running, e.g. `⏱️ 5m`",
+        "Show how long the session has been running, e.g. `⏱ 5m`",
     ),
     (
         "display.showSpeed",
@@ -240,6 +244,18 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
     (
         "display.usageThreshold",
         "Hide the usage display until either window reaches this percentage (0 = always show)",
+    ),
+    (
+        "display.usageCautionThreshold",
+        "Usage percentage at which usage bars and percentages turn the caution colour (`colors.usageCaution`), a band below the warning one. `0` (the default) means no caution band. A warning threshold at or below this leaves no caution band",
+    ),
+    (
+        "display.usageWarningThreshold",
+        "Usage percentage at which usage bars and percentages turn the usage warning colour (default 75). Pace can still raise the colour. A critical threshold at or below this leaves no warning band",
+    ),
+    (
+        "display.usageCriticalThreshold",
+        "Usage percentage at which usage bars and percentages turn the critical colour (default 90). Pace can still raise the colour",
     ),
     (
         "display.sevenDayThreshold",
@@ -301,8 +317,12 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
         "Show the session's cumulative token totals, e.g. `Tokens 262k (in: 6k, out: 2k, cache: 254k)`",
     ),
     (
+        "display.showLastTurnTokens",
+        "Show the tokens used since your last prompt, e.g. `Last turn 48k`. It sits with the `display.showSessionTokens` summary (the `sessionTokens` element) and works with or without it",
+    ),
+    (
         "display.showAuth",
-        "Show the auth method (subscription plan) of the current login as its own segment at the end of the first line, e.g. `Claude Max 20x`. Derived from the `oauthAccount` block in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json` when the config directory is overridden); shows `API Key` when there is no OAuth login but `ANTHROPIC_API_KEY` is set",
+        "Show the auth method (subscription plan) of the current login as its own segment at the end of the first line, e.g. `Claude Max 20x`. Derived from the `oauthAccount` block in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json` when the config directory is overridden); shows `API Key` instead whenever `ANTHROPIC_API_KEY` is set, even if an OAuth login is also present",
     ),
     (
         "display.showAuthUser",
@@ -337,6 +357,14 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
         "Show how many context compactions (manual `/compact` or auto) have occurred this session, counted from transcript `compact_boundary` entries, e.g. `Compactions: 2`. Hidden until the first compaction",
     ),
     (
+        "display.showAgentCount",
+        "Show how many of this session's subagents are still running as its own first-line segment, e.g. `Agents: 2`, zero included. Counted from the transcript: an agent runs from its launch until its result (foreground) or its completion notice (background), or until a `TaskStop` of it succeeds. Unlike `display.showAgents`, it counts every running agent, not only the latest. An agent open for over 12 hours lost its completion and no longer counts",
+    ),
+    (
+        "display.showWorkflowCount",
+        "Show how many of this session's workflows are still running as its own first-line segment, e.g. `Workflows: 1`, zero included. A workflow runs from its launch until its completion notice, or until a `TaskStop` of it succeeds. The agents inside a workflow are not counted by `display.showAgentCount`. One open for over 12 hours no longer counts",
+    ),
+    (
         "display.showEffortLevel",
         "Show the current reasoning effort in the model badge. Ultracode renders as `ultracode(xhigh)`, detected from the session transcript so it tracks `/effort` changes made at runtime",
     ),
@@ -359,6 +387,10 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
     (
         "display.showPromptCache",
         "Show when the main conversation's prompt cache expires",
+    ),
+    (
+        "display.promptCacheFormat",
+        "How the prompt cache expiry is shown: `absolute` clock time (`Cache ⏱ until 14:30`, default) or `relative` time left (`Cache ⏱ 4m`, `35s` in the last minute). `relative` only ticks between turns with `statusLine.refreshInterval` set",
     ),
     (
         "display.showCacheHitRate",
@@ -387,6 +419,10 @@ const DESCRIPTIONS: [(&str, &str); 111] = [
     (
         "colors.usageWarning",
         "Warning color for usage bars and percentages near their threshold",
+    ),
+    (
+        "colors.usageCaution",
+        "Caution color for usage bars and percentages from `display.usageCautionThreshold` up to the warning threshold",
     ),
     (
         "colors.critical",
@@ -444,7 +480,7 @@ const NOTES: [(&[&str], &str); 9] = [
     ),
     (
         &["cache", "prompt"],
-        "display.showPromptCache shows a clock time when the prompt cache goes cold (Cache ⏱ until 14:30), not a countdown, because the status line doesn't repaint between turns.",
+        "display.showPromptCache shows a clock time when the prompt cache goes cold (Cache ⏱ until 14:30), by default, because the status line doesn't repaint between turns. With statusLine.refreshInterval set, display.promptCacheFormat: relative shows the time left instead (Cache ⏱ 4m).",
     ),
     (
         &["jj", "jujutsu"],

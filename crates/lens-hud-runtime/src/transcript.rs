@@ -2,8 +2,8 @@ use crate::paths::{create_dir_private, set_file_mode_0600, sha256_hex};
 use chrono::DateTime;
 use lens_hud_core::parsers::sanitize_transcript_model;
 use lens_hud_core::{
-    AgentEntry, AgentStatus, HudTodoStatus, SessionTokenUsage, TodoItem, ToolEntry, ToolStatus,
-    TranscriptData,
+    AgentEntry, AgentStatus, HudTodoStatus, OpenTask, OpenTaskKind, SessionTokenUsage, TodoItem,
+    ToolEntry, ToolStatus, TranscriptData,
 };
 use lens_types::{display_label, sanitize_display_text, truncate_string};
 use regex::Regex;
@@ -17,6 +17,8 @@ use std::sync::LazyLock;
 
 const TOOLS_KEPT: usize = 20;
 const AGENTS_KEPT: usize = 10;
+const OPEN_TASKS_TRACKED: usize = 256;
+const PENDING_STOPS_TRACKED: usize = 64;
 const TOOLS_TRACKED: usize = 256;
 const NAME_MAX_LEN: usize = 64;
 const ADVISOR_MODEL_MAX_LEN: usize = 64;
@@ -58,6 +60,10 @@ impl<V> Default for OrderedMap<V> {
 }
 
 impl<V> OrderedMap<V> {
+    fn get(&self, key: &str) -> Option<&V> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
     fn get_mut(&mut self, key: &str) -> Option<&mut V> {
         self.entries
             .iter_mut()
@@ -75,6 +81,11 @@ impl<V> OrderedMap<V> {
         } else {
             self.entries.push((key, value));
         }
+    }
+
+    fn remove(&mut self, key: &str) -> Option<V> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        Some(self.entries.remove(pos).1)
     }
 
     fn cap(&mut self, max: usize) -> bool {
@@ -205,6 +216,45 @@ fn parse_timestamp_ms(val: Option<&Value>) -> Option<i64> {
         .map(|dt| dt.timestamp_millis())
 }
 
+fn is_prompt(entry: &Map<String, Value>) -> bool {
+    if entry.get("type").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    if entry.get("isSidechain").and_then(Value::as_bool) == Some(true)
+        || entry.get("isMeta").and_then(Value::as_bool) == Some(true)
+        || entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+        || entry
+            .get("origin")
+            .and_then(Value::as_object)
+            .and_then(|o| o.get("kind"))
+            .and_then(Value::as_str)
+            == Some("task-notification")
+    {
+        return false;
+    }
+    match entry
+        .get("message")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("content"))
+    {
+        Some(Value::String(_)) => true,
+        Some(Value::Array(blocks)) => !blocks.iter().any(|b| {
+            b.as_object()
+                .and_then(|o| o.get("type"))
+                .and_then(Value::as_str)
+                == Some("tool_result")
+        }),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrackedOpenTask {
+    kind: OpenTaskKind,
+    start_time_ms: i64,
+    background: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ParserState {
     tools: OrderedMap<ToolEntry>,
@@ -217,10 +267,22 @@ struct ParserState {
     next_task_id: usize,
     agent_completions: HashMap<String, i64>,
     agent_id_to_tool_use_id: HashMap<String, String>,
+    #[serde(default)]
+    open_tasks: OrderedMap<TrackedOpenTask>,
+    #[serde(default)]
+    open_task_ids: HashMap<String, String>,
+    #[serde(default)]
+    pending_stops: OrderedMap<String>,
     usage_order: VecDeque<String>,
     usage_by_id: HashMap<String, SessionTokenUsage>,
     settled: SessionTokenUsage,
     last_idless_usage: Option<String>,
+    #[serde(default)]
+    turn_ids: HashSet<String>,
+    #[serde(default)]
+    turn_settled: SessionTokenUsage,
+    #[serde(default)]
+    turn_pending: bool,
     data: TranscriptData,
 }
 
@@ -258,6 +320,9 @@ impl ParserState {
             self.handle_assistant(&entry, at);
         } else {
             self.last_idless_usage = None;
+        }
+        if is_prompt(&entry) {
+            self.turn_pending = true;
         }
 
         if entry_type == "user"
@@ -319,6 +384,19 @@ impl ParserState {
                 .and_then(Value::as_object)
                 .and_then(|a| a.get("prompt"))
                 .and_then(Value::as_str)
+        } else if entry_type == "user"
+            && entry
+                .get("origin")
+                .and_then(Value::as_object)
+                .and_then(|o| o.get("kind"))
+                .and_then(Value::as_str)
+                == Some("task-notification")
+        {
+            entry
+                .get("message")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
         } else {
             None
         };
@@ -333,13 +411,24 @@ impl ParserState {
                 .and_then(|c| c.get(1))
                 .map(|m| m.as_str().to_owned())
                 .or_else(|| task_id.and_then(|tid| self.agent_id_to_tool_use_id.get(tid).cloned()));
-            if let (Some(tuid), Some(_)) = (tool_use_id, task_id)
-                && self.agents.contains_key(&tuid)
+            if let (Some(tuid), Some(_)) = (tool_use_id.as_deref(), task_id)
+                && self.agents.contains_key(tuid)
             {
-                let prev = self.agent_completions.get(&tuid).copied();
+                let prev = self.agent_completions.get(tuid).copied();
                 if !prev.is_some_and(|p| p <= ts) {
-                    self.agent_completions.insert(tuid, ts);
+                    self.agent_completions.insert(tuid.to_owned(), ts);
                 }
+            }
+            let open_id = tool_use_id
+                .as_deref()
+                .filter(|id| self.open_tasks.contains_key(id))
+                .map(ToOwned::to_owned)
+                .or_else(|| task_id.and_then(|tid| self.open_task_ids.get(tid).cloned()));
+            if task_id.is_some()
+                && let Some(oid) = open_id
+                && self.open_tasks.get(&oid).is_some_and(|t| t.background)
+            {
+                self.close_task(&oid);
             }
         }
 
@@ -419,6 +508,11 @@ impl ParserState {
             cache_creation_tokens: nonneg_u64(raw.get("cache_creation_input_tokens")),
             cache_read_tokens: nonneg_u64(raw.get("cache_read_input_tokens")),
         };
+        if self.turn_pending {
+            self.turn_pending = false;
+            self.turn_ids.clear();
+            self.turn_settled = SessionTokenUsage::default();
+        }
         let context_tokens = usage
             .input_tokens
             .saturating_add(usage.cache_creation_tokens)
@@ -438,14 +532,19 @@ impl ParserState {
             self.last_idless_usage = None;
             if let Some(prev) = self.usage_by_id.get_mut(id) {
                 *prev = max_usage(prev, &usage);
+                self.turn_ids.insert(id.to_owned());
             } else {
                 self.usage_order.push_back(id.to_owned());
                 self.usage_by_id.insert(id.to_owned(), usage);
+                self.turn_ids.insert(id.to_owned());
                 if self.usage_by_id.len() > MESSAGE_IDS_MAX
                     && let Some(oldest_id) = self.usage_order.pop_front()
                     && let Some(oldest) = self.usage_by_id.remove(&oldest_id)
                 {
                     add_usage(&mut self.settled, &oldest);
+                    if self.turn_ids.remove(&oldest_id) {
+                        add_usage(&mut self.turn_settled, &oldest);
+                    }
                 }
             }
             return;
@@ -460,6 +559,7 @@ impl ParserState {
         );
         if self.last_idless_usage.as_deref() != Some(fingerprint.as_str()) {
             add_usage(&mut self.settled, &usage);
+            add_usage(&mut self.turn_settled, &usage);
         }
         self.last_idless_usage = Some(fingerprint);
     }
@@ -479,6 +579,7 @@ impl ParserState {
         if let Some(server) = mcp_server(tool_name) {
             self.mcp_servers.insert(server);
         }
+        self.track_open_task(id, tool_name, input, at);
 
         if tool_name == "Task" || tool_name == "Agent" {
             let kind = input
@@ -594,6 +695,90 @@ impl ParserState {
         }
     }
 
+    fn track_open_task(
+        &mut self,
+        id: &str,
+        tool_name: &str,
+        input: Option<&Map<String, Value>>,
+        at: i64,
+    ) {
+        let kind = match tool_name {
+            "Workflow" => Some(OpenTaskKind::Workflow),
+            "Task" | "Agent" => Some(OpenTaskKind::Agent),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let background = input
+                .and_then(|m| m.get("run_in_background"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            self.open_tasks.insert(
+                id.to_owned(),
+                TrackedOpenTask {
+                    kind,
+                    start_time_ms: at,
+                    background,
+                },
+            );
+            if self.open_tasks.cap(OPEN_TASKS_TRACKED) {
+                let live: HashSet<&str> = self
+                    .open_tasks
+                    .entries
+                    .iter()
+                    .map(|(k, _)| k.as_str())
+                    .collect();
+                self.open_task_ids.retain(|_, v| live.contains(v.as_str()));
+            }
+        } else if tool_name == "TaskStop"
+            && let Some(target) = input
+                .and_then(|m| m.get("task_id").or_else(|| m.get("shell_id")))
+                .and_then(Value::as_str)
+            && self.open_task_ids.contains_key(target)
+        {
+            self.pending_stops.insert(id.to_owned(), target.to_owned());
+            self.pending_stops.cap(PENDING_STOPS_TRACKED);
+        }
+    }
+
+    fn open_task_result(&mut self, id: &str, is_error: bool, entry: &Map<String, Value>) {
+        if let Some(open) = self.open_tasks.get_mut(id) {
+            let result = entry.get("toolUseResult").and_then(Value::as_object);
+            for key in ["agentId", "taskId"] {
+                if let Some(task_id) = result
+                    .and_then(|r| r.get(key))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.open_task_ids.insert(task_id.to_owned(), id.to_owned());
+                }
+            }
+            if result
+                .and_then(|r| r.get("isAsync"))
+                .and_then(Value::as_bool)
+                == Some(true)
+                || result.and_then(|r| r.get("status")).and_then(Value::as_str)
+                    == Some("async_launched")
+            {
+                open.background = true;
+            }
+            let should_close = !open.background || is_error;
+            if should_close {
+                self.close_task(id);
+            }
+        }
+        if let Some(stopped) = self.pending_stops.remove(id)
+            && !is_error
+            && let Some(target) = self.open_task_ids.get(&stopped).cloned()
+        {
+            self.close_task(&target);
+        }
+    }
+
+    fn close_task(&mut self, tool_use_id: &str) {
+        self.open_tasks.remove(tool_use_id);
+        self.open_task_ids.retain(|_, v| v != tool_use_id);
+    }
+
     fn handle_tool_result(
         &mut self,
         id: &str,
@@ -601,6 +786,7 @@ impl ParserState {
         entry: &Map<String, Value>,
         at: i64,
     ) {
+        self.open_task_result(id, is_error, entry);
         if let Some(tool) = self.tools.get_mut(id) {
             tool.status = if is_error {
                 ToolStatus::Error
@@ -609,10 +795,12 @@ impl ParserState {
             };
             tool.end_time_ms = Some(at);
             if let Some(server) = mcp_server(&tool.name) {
-                if is_error {
+                let rejected = entry.get("toolUseResult").and_then(Value::as_str)
+                    == Some("User rejected tool use");
+                if is_error && !rejected {
                     self.mcp_errors.insert(server);
                     self.mcp_errors.cap(MCP_ERRORS_MAX);
-                } else {
+                } else if !is_error {
                     self.mcp_errors.remove(&server);
                 }
             }
@@ -712,10 +900,25 @@ impl ParserState {
         for usage in self.usage_by_id.values() {
             add_usage(&mut session_tokens, usage);
         }
+        let mut last_turn_tokens = self.turn_settled.clone();
+        for id in &self.turn_ids {
+            if let Some(usage) = self.usage_by_id.get(id) {
+                add_usage(&mut last_turn_tokens, usage);
+            }
+        }
         let all_tools: Vec<ToolEntry> = self.tools.entries.into_iter().map(|(_, v)| v).collect();
         let start = all_tools.len().saturating_sub(TOOLS_KEPT);
         let tools = all_tools[start..].to_vec();
         let agents: Vec<AgentEntry> = self.agents.entries.into_iter().map(|(_, v)| v).collect();
+        let open_tasks: Vec<OpenTask> = self
+            .open_tasks
+            .entries
+            .into_iter()
+            .map(|(_, t)| OpenTask {
+                kind: t.kind,
+                start_time_ms: t.start_time_ms,
+            })
+            .collect();
 
         TranscriptData {
             tools,
@@ -723,10 +926,12 @@ impl ParserState {
             mcp_servers: self.mcp_servers.items,
             mcp_errors: self.mcp_errors.items,
             agents,
+            open_tasks,
             todos: self.todos,
             session_start_ms: self.data.session_start_ms,
             last_assistant_response_at_ms: self.data.last_assistant_response_at_ms,
             session_tokens: Some(session_tokens),
+            last_turn_tokens: Some(last_turn_tokens),
             compaction_count: self.data.compaction_count,
             context_tokens: self.data.context_tokens,
             advisor_model: self.data.advisor_model,

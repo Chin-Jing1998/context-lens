@@ -279,10 +279,16 @@ pub fn scrub_config(config: &HudConfig) -> Map<String, Value> {
         if val == &entry.default {
             continue;
         }
-        let scrubbed = if entry.free_text {
-            match val.as_str() {
+        let mask_value = |item: &Value| -> Value {
+            match item.as_str() {
                 Some(s) => Value::String(mask_text(s)),
-                None => val.clone(),
+                None => item.clone(),
+            }
+        };
+        let scrubbed = if entry.free_text {
+            match val {
+                Value::Array(arr) => Value::Array(arr.iter().map(mask_value).collect()),
+                other => mask_value(other),
             }
         } else {
             val.clone()

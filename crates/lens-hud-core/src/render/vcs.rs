@@ -29,14 +29,17 @@ pub fn vcs_part(f: &Frame<'_>, layout: Layout) -> Option<String> {
 
     let colors = &f.ctx.config.colors;
     let dirty = (if is_jj { jj.show_dirty } else { git.show_dirty }) && status.is_dirty;
-    let branch_text = git_branch(
-        &format!(
-            "{}{}",
-            sanitize_display_text(&status.branch),
-            if dirty { "*" } else { "" }
-        ),
-        colors,
+    let branch_label = format!(
+        "{}{}",
+        sanitize_display_text(&status.branch),
+        if dirty { "*" } else { "" }
     );
+    let flagged = !is_jj && git.protected_branches.iter().any(|b| b == &status.branch);
+    let branch_text = if flagged {
+        critical(&format!("🚨{branch_label}🚨"), colors)
+    } else {
+        git_branch(&branch_label, colors)
+    };
     let branch = safe_hyperlink(
         if is_jj {
             None

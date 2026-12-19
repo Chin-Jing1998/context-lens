@@ -1,4 +1,4 @@
-use crate::config::{HudColorOverrides, HudColorValue, UsageValueMode};
+use crate::config::{DisplayConfig, HudColorOverrides, HudColorValue, UsageValueMode};
 use crate::parsers::{UsagePace, is_pace_alert};
 use lens_types::ansi::{DIM, RESET};
 
@@ -104,11 +104,44 @@ pub fn get_context_color(
     }
 }
 
-pub fn get_quota_color(percent: u64, c: &HudColorOverrides, pace: Option<UsagePace>) -> String {
-    if percent >= 90 || pace == Some(UsagePace::Critical) {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuotaThresholds {
+    pub caution: f64,
+    pub warning: f64,
+    pub critical: f64,
+}
+
+impl Default for QuotaThresholds {
+    fn default() -> Self {
+        Self {
+            caution: 0.0,
+            warning: 75.0,
+            critical: 90.0,
+        }
+    }
+}
+
+pub fn quota_thresholds(display: &DisplayConfig) -> QuotaThresholds {
+    QuotaThresholds {
+        caution: display.usage_caution_threshold,
+        warning: display.usage_warning_threshold,
+        critical: display.usage_critical_threshold,
+    }
+}
+
+pub fn get_quota_color(
+    percent: u64,
+    c: &HudColorOverrides,
+    pace: Option<UsagePace>,
+    thresholds: QuotaThresholds,
+) -> String {
+    let p = percent as f64;
+    if p >= thresholds.critical || pace == Some(UsagePace::Critical) {
         resolve_ansi(&c.critical, RED)
-    } else if percent >= 75 || pace == Some(UsagePace::Warning) {
+    } else if p >= thresholds.warning || pace == Some(UsagePace::Warning) {
         resolve_ansi(&c.usage_warning, BRIGHT_MAGENTA)
+    } else if thresholds.caution > 0.0 && p >= thresholds.caution {
+        resolve_ansi(&c.usage_caution, YELLOW)
     } else {
         resolve_ansi(&c.usage, BRIGHT_BLUE)
     }
@@ -119,17 +152,24 @@ pub fn format_quota_percent(
     c: &HudColorOverrides,
     mode: UsageValueMode,
     pace: Option<UsagePace>,
+    thresholds: QuotaThresholds,
 ) -> String {
     let Some(pct) = percent else {
         return label("--", c);
     };
-    let color = get_quota_color(pct, c, pace);
+    let color = get_quota_color(pct, c, pace, thresholds);
     let display_pct = match mode {
         UsageValueMode::Remaining => 100u64.saturating_sub(pct),
         UsageValueMode::Percent => pct,
     };
     let marker = if is_pace_alert(pace) {
-        format!(" {}", colorize("▲", &get_quota_color(0, c, pace)))
+        format!(
+            " {}",
+            colorize(
+                "▲",
+                &get_quota_color(0, c, pace, QuotaThresholds::default())
+            )
+        )
     } else {
         String::new()
     };
@@ -149,11 +189,12 @@ pub fn quota_bar(
     width: usize,
     c: &HudColorOverrides,
     pace: Option<UsagePace>,
+    thresholds: QuotaThresholds,
 ) -> String {
     let safe_pct = percent.min(100);
     let filled = js_round_usize((safe_pct as f64 / 100.0) * width as f64).min(width);
     let empty = width - filled;
-    let color = get_quota_color(safe_pct, c, pace);
+    let color = get_quota_color(safe_pct, c, pace, thresholds);
     format!(
         "{color}{}{DIM}{}{RESET}",
         c.bar_filled.repeat(filled),

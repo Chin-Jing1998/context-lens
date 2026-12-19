@@ -88,11 +88,14 @@ fn needs_transcript(config: &HudConfig, stdin: &StdinData) -> bool {
         || d.show_todos
         || d.show_config_counts
         || d.show_session_tokens
+        || d.show_last_turn_tokens
         || d.show_compactions
         || d.show_advisor
         || d.show_session_start_date
         || d.show_last_response_at
         || d.show_effort_level
+        || d.show_agent_count
+        || d.show_workflow_count
         || d.model_source != ModelSourceMode::Stdin
         || is_context_unreported(stdin)
 }

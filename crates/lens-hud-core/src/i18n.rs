@@ -13,10 +13,12 @@ pub enum Language {
     ZhHant,
     #[serde(rename = "zh-TW")]
     ZhTw,
+    #[serde(rename = "pt-BR")]
+    PtBr,
 }
 
 impl Language {
-    pub const ALL: [&'static str; 5] = ["en", "zh", "zh-Hans", "zh-Hant", "zh-TW"];
+    pub const ALL: [&'static str; 6] = ["en", "zh", "zh-Hans", "zh-Hant", "zh-TW", "pt-BR"];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -25,6 +27,7 @@ impl Language {
             Language::ZhHans => "zh-Hans",
             Language::ZhHant => "zh-Hant",
             Language::ZhTw => "zh-TW",
+            Language::PtBr => "pt-BR",
         }
     }
 
@@ -35,13 +38,17 @@ impl Language {
             "zh-Hans" => Some(Language::ZhHans),
             "zh-Hant" => Some(Language::ZhHant),
             "zh-TW" => Some(Language::ZhTw),
+            "pt-BR" => Some(Language::PtBr),
             _ => None,
         }
     }
 }
 
 pub const fn is_cjk_language(lang: Language) -> bool {
-    !matches!(lang, Language::En)
+    matches!(
+        lang,
+        Language::Zh | Language::ZhHans | Language::ZhHant | Language::ZhTw
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +65,13 @@ pub enum MessageKey {
     LabelToday,
     LabelWeek,
     LabelTokens,
+    LabelLastTurn,
     LabelSessionStarted,
     LabelLastReply,
     LabelAdvisor,
     LabelCompactions,
+    LabelAgents,
+    LabelWorkflows,
     StatusLimitReached,
     StatusAllTodosComplete,
     StatusExpired,
@@ -96,10 +106,13 @@ pub const fn t(lang: Language, key: MessageKey) -> &'static str {
             MessageKey::LabelToday => "Today",
             MessageKey::LabelWeek => "Week",
             MessageKey::LabelTokens => "Tokens",
+            MessageKey::LabelLastTurn => "Last turn",
             MessageKey::LabelSessionStarted => "Started",
             MessageKey::LabelLastReply => "Last reply",
             MessageKey::LabelAdvisor => "Advisor",
             MessageKey::LabelCompactions => "Compactions",
+            MessageKey::LabelAgents => "Agents",
+            MessageKey::LabelWorkflows => "Workflows",
             MessageKey::StatusLimitReached => "Limit reached",
             MessageKey::StatusAllTodosComplete => "All todos complete",
             MessageKey::StatusExpired => "expired",
@@ -133,10 +146,13 @@ pub const fn t(lang: Language, key: MessageKey) -> &'static str {
             MessageKey::LabelToday => "今日",
             MessageKey::LabelWeek => "本周",
             MessageKey::LabelTokens => "词元",
+            MessageKey::LabelLastTurn => "上一轮",
             MessageKey::LabelSessionStarted => "开始",
             MessageKey::LabelLastReply => "上次回复",
             MessageKey::LabelAdvisor => "顾问",
             MessageKey::LabelCompactions => "压缩次数",
+            MessageKey::LabelAgents => "代理",
+            MessageKey::LabelWorkflows => "工作流",
             MessageKey::StatusLimitReached => "已达上限",
             MessageKey::StatusAllTodosComplete => "全部完成",
             MessageKey::StatusExpired => "已过期",
@@ -170,10 +186,13 @@ pub const fn t(lang: Language, key: MessageKey) -> &'static str {
             MessageKey::LabelToday => "今日",
             MessageKey::LabelWeek => "本週",
             MessageKey::LabelTokens => "Token",
+            MessageKey::LabelLastTurn => "上一輪",
             MessageKey::LabelSessionStarted => "開始",
             MessageKey::LabelLastReply => "上次回覆",
             MessageKey::LabelAdvisor => "顧問",
             MessageKey::LabelCompactions => "壓縮次數",
+            MessageKey::LabelAgents => "代理",
+            MessageKey::LabelWorkflows => "工作流",
             MessageKey::StatusLimitReached => "已達上限",
             MessageKey::StatusAllTodosComplete => "全部完成",
             MessageKey::StatusExpired => "已過期",
@@ -192,6 +211,46 @@ pub const fn t(lang: Language, key: MessageKey) -> &'static str {
             MessageKey::InitInitializing => "[context-lens] 正在初始化...",
             MessageKey::InitMacosNote => {
                 "[context-lens] 注意：在 macOS 上，您可能需要重新啟動 Claude Code 才能顯示 HUD。"
+            }
+        },
+        Language::PtBr => match key {
+            MessageKey::LabelContext => "Contexto",
+            MessageKey::LabelUsage => "Uso",
+            MessageKey::LabelWeekly => "Semanal",
+            MessageKey::LabelApproxRam => "RAM aprox.",
+            MessageKey::LabelPromptCache => "Cache",
+            MessageKey::LabelCacheHitRate => "Acerto de cache",
+            MessageKey::LabelRules => "regras",
+            MessageKey::LabelHooks => "hooks",
+            MessageKey::LabelCost => "Custo",
+            MessageKey::LabelToday => "Hoje",
+            MessageKey::LabelWeek => "Semana",
+            MessageKey::LabelTokens => "Tokens",
+            MessageKey::LabelLastTurn => "Último turno",
+            MessageKey::LabelSessionStarted => "Início",
+            MessageKey::LabelLastReply => "Última resposta",
+            MessageKey::LabelAdvisor => "Consultor",
+            MessageKey::LabelCompactions => "Compactações",
+            MessageKey::LabelAgents => "Agentes",
+            MessageKey::LabelWorkflows => "Fluxos",
+            MessageKey::StatusLimitReached => "Limite atingido",
+            MessageKey::StatusAllTodosComplete => "Todas as tarefas concluídas",
+            MessageKey::StatusExpired => "expirado",
+            MessageKey::FormatResets => "reinicia",
+            MessageKey::FormatResetsIn => "reinicia em",
+            MessageKey::FormatAbsoluteTime => "às {time}",
+            MessageKey::FormatUntilTime => "até {time}",
+            MessageKey::FormatIn => "entrada",
+            MessageKey::FormatCache => "cache",
+            MessageKey::FormatOut => "saída",
+            MessageKey::FormatTok => "tok",
+            MessageKey::FormatTokPerSec => "tok/s",
+            MessageKey::FormatJustNow => "agora",
+            MessageKey::FormatRelativeTime => "há {value}",
+            MessageKey::FormatElapsed => "{value}% decorrido",
+            MessageKey::InitInitializing => "[context-lens] Inicializando...",
+            MessageKey::InitMacosNote => {
+                "[context-lens] Observação: no macOS, talvez seja necessário reiniciar o Claude Code para o HUD aparecer."
             }
         },
     }

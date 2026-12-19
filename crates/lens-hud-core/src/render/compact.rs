@@ -4,9 +4,10 @@ use crate::render::activity::activity_line;
 use crate::render::context::{context_bar_and_value, token_breakdown};
 use crate::render::lines::{cache_hit_rate_line, prompt_cache_line, session_time_line};
 use crate::render::parts::{
-    LabelAlign, Part, advisor_part, auth_part, compactions_part, config_count_parts, cost_part,
-    custom_line_part, duration_part, extra_part, model_badge, order_parts, project_parts,
-    session_name_part, session_tokens_summary, speed_part, version_part,
+    LabelAlign, Part, advisor_part, agent_count_part, auth_part, compactions_part,
+    config_count_parts, cost_part, custom_line_part, duration_part, extra_part, model_badge,
+    order_parts, project_parts, session_name_part, session_tokens_summary, speed_part,
+    version_part, workflow_count_part,
 };
 use crate::render::usage::usage_parts;
 use crate::render::vcs::git_files_line;
@@ -59,16 +60,14 @@ fn session_line(f: &Frame<'_>) -> String {
         }
     }
     let display = &f.ctx.config.display;
-    if display.show_session_tokens && !display.default_hide_session_tokens {
-        add(
-            session_tokens_summary(f, &format!("{}:", t(f.lang(), MessageKey::FormatTok))),
-            None,
-        );
-    }
+    add(
+        session_tokens_summary(f, &format!("{}:", t(f.lang(), MessageKey::FormatTok))),
+        None,
+    );
     if let Some(comp) = compactions_part(f)
         && (!display.show_compactions_only_when_present || f.ctx.transcript.compaction_count > 0)
     {
-        add(Some(comp), None);
+        add(Some(comp), Some(FirstLineSegment::Compactions));
     }
     add(advisor_part(f), Some(FirstLineSegment::Advisor));
     add(duration_part(f), Some(FirstLineSegment::Duration));
@@ -78,6 +77,11 @@ fn session_line(f: &Frame<'_>) -> String {
     add(cost_part(f), Some(FirstLineSegment::Cost));
     add(speed_part(f), Some(FirstLineSegment::Speed));
     add(extra_part(f), Some(FirstLineSegment::Extra));
+    add(agent_count_part(f), Some(FirstLineSegment::AgentCount));
+    add(
+        workflow_count_part(f),
+        Some(FirstLineSegment::WorkflowCount),
+    );
     add(auth_part(f), Some(FirstLineSegment::Auth));
     add(custom_line_part(f, CustomLinePosition::Last), None);
 

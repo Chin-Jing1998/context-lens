@@ -78,14 +78,14 @@ Terminal HUD configuration is separate from desktop theme settings.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `language` | `en` \| `zh` \| `zh-Hans` \| `zh-Hant` \| `zh-TW` | `en` | HUD label language. Use `zh` or `zh-Hans` for Simplified Chinese and `zh-Hant` or `zh-TW` for Traditional Chinese. |
+| `language` | `en` \| `zh` \| `zh-Hans` \| `zh-Hant` \| `zh-TW` \| `pt-BR` | `en` | HUD label language. Use `zh` or `zh-Hans` for Simplified Chinese, `zh-Hant` or `zh-TW` for Traditional Chinese, and `pt-BR` for Brazilian Portuguese. |
 | `lineLayout` | string | `expanded` | Layout: `expanded` (multi-line) or `compact` (single line) |
 | `showSeparators` | boolean | false | In `compact` layout, draw a rule between the session line and the activity lines |
 | `pathLevels` | 1-3 \| `full` | 1 | Directory levels to show in project path, or `full` to show the entire absolute path |
 | `maxWidth` | number \| `null` | `null` | Optional fallback width used only when terminal width detection fails completely |
 | `forceMaxWidth` | boolean | false | Always use `maxWidth` when it is set, even if terminal width detection returns a smaller value |
-| `elementOrder` | string[] | `["project","addedDirs","context","usage","promptCache","cacheHitRate","memory","environment","tools","skills","mcp","agents","todos","sessionTime"]` | Expanded-mode element order. Omit entries to hide them in expanded mode. Existing configs keep their explicit order until updated. `sessionTokens` isn't in the default order: add it to place the `display.showSessionTokens` summary like any other element, for example in a `display.mergeGroups` group with `project`. Left out, it stays on its own last line. `cost` works the same way: left out, the cost segment stays on the first line (where `projectLineOrder` can move it); added, it becomes its own element, for example `"context","usage","cost"` in `elementOrder` with `["context","usage","cost"]` in `display.mergeGroups` puts it beside context and usage. |
-| `projectLineOrder` | string[] | `[]` | Optional leading order of segments *within* the first line, in both layouts. Visibility stays with the `display.show*` flags, and omitted segments retain their existing renderer order. `model` covers provider + model + effort (plus the context bar in compact mode); `project` covers path + added dirs + git as one segment. Example: `["project","model"]` puts the project/git block before the model badge. |
+| `elementOrder` | string[] | `["project","addedDirs","context","usage","promptCache","cacheHitRate","memory","environment","tools","skills","mcp","agents","todos","sessionTime"]` | Expanded-mode element order. Omit entries to hide them in expanded mode. Existing configs keep their explicit order until updated. `sessionTokens` isn't in the default order: add it to place the `display.showSessionTokens` summary like any other element, for example in a `display.mergeGroups` group with `project`. Left out, it stays on its own last line. `cost` works the same way: left out, the cost segment stays on the first line (where `projectLineOrder` can move it); added, it becomes its own element, for example `"context","usage","cost"` in `elementOrder` with `["context","usage","cost"]` in `display.mergeGroups` puts it beside context and usage. `compactions` (the `display.showCompactions` count) works like `sessionTokens`: left out, it stays on its own last line; added, it takes its place, for example in a `["context","compactions","usage"]` group. |
+| `projectLineOrder` | string[] | `[]` | Optional leading order of segments *within* the first line, in both layouts. Visibility stays with the `display.show*` flags, and omitted segments retain their existing renderer order. `model` covers provider + model + effort (plus the context bar in compact mode); `project` covers path + added dirs + git as one segment. Example: `["project","model"]` puts the project/git block before the model badge. `compactions` can be ordered here in compact layout (`elementOrder` in expanded); `agentCount` and `workflowCount` place the running counts. |
 | `display.mergeGroups` | string[][] | `[["context","usage"]]` | Expanded-mode groups that should share a line when adjacent. Set `[]` to disable merged lines. |
 | `display.rightAlign` | string[] | `[]` | Starts a right-aligned suffix at the first listed element in a merged row, preserving `elementOrder` and padding the gap with spaces. Requires the anchor to be in a `display.mergeGroups` group that actually renders on one line. Ignored when the terminal width is unknown, the anchor is first, or there is no room for padding. Example: `["context"]` with a `["project","context","usage"]` group keeps project/git left and pins context + usage right. |
 | `gitStatus.enabled` | boolean | true | Show git branch in HUD |
@@ -95,6 +95,7 @@ Terminal HUD configuration is separate from desktop theme settings.
 | `gitStatus.pushCriticalThreshold` | number | 0 | Color the ahead count with the critical color at or above this unpushed-commit count (`0` disables it) |
 | `gitStatus.showFileStats` | boolean | false | Show file change counts `!M +A ✘D ?U` |
 | `gitStatus.showWorktree` | boolean | false | In a linked git worktree, show its name after the branch, e.g. `git:(feat/x) ⎇ feat-x` |
+| `gitStatus.protectedBranches` | string[] | `[]` | Branch names to flag, e.g. `["main", "master"]`. On a listed branch the name shows as `🚨main🚨` in the critical color. Names match exactly |
 | `gitStatus.branchOverflow` | `truncate` \| `wrap` | `truncate` | Keep current truncation behavior or let the git block wrap onto its own line boundary when possible |
 | `jjStatus.enabled` | boolean | false | Opt in to jj (Jujutsu) status. When enabled and a real `.jj` directory is found, jj is used instead of git for that repo — never both |
 | `jjStatus.showDirty` | boolean | true | Show `*` when the working-copy commit differs from its parent |
@@ -122,7 +123,7 @@ Terminal HUD configuration is separate from desktop theme settings.
 | `display.showWeeklyCost` | boolean | false | Show spend since the weekly quota window opened as `Week $123.45`, from the same ledger as `showDailyCost`. Subscribers only: needs the 7-day usage window |
 | `display.weeklyCostPeriod` | string | `"quota"` | Use the 7-day quota window or start the cost week at local midnight on a weekday from `monday` to `sunday`. |
 | `display.showOutputStyle` | boolean | false | Show the current output style as `style: <name>` |
-| `display.showDuration` | boolean | false | Show how long the session has been running, e.g. `⏱️ 5m` |
+| `display.showDuration` | boolean | false | Show how long the session has been running, e.g. `⏱ 5m` |
 | `display.showSpeed` | boolean | false | Show the latest response's output speed `out: 42.1 tok/s` |
 | `display.showUsage` | boolean | true | Show Claude subscriber usage limits when available |
 | `display.usageDetailMode` | `always` \| `threshold` \| `never` | `threshold` | When to show the usage reset countdown: always, only when the window reaches the `usageThreshold`, or never |
@@ -136,6 +137,9 @@ Terminal HUD configuration is separate from desktop theme settings.
 | `display.hourCycle` | `auto` \| `h11` \| `h12` \| `h23` \| `h24` | `auto` | Hour cycle for wall-clock reset times (`absolute`/`both`/`elapsedAndAbsolute` modes). `auto` defers to the system locale; `h23` forces 24-hour time (`14:30`) regardless of locale |
 | `display.showClockSeconds` | boolean | false | Show seconds in wall-clock reset times, e.g. `at 14:30:07` |
 | `display.usageThreshold` | 0-100 | 0 | Hide the usage display until either window reaches this percentage (0 = always show) |
+| `display.usageCautionThreshold` | 0-100 | 0 | Usage percentage at which usage bars and percentages turn the caution colour (`colors.usageCaution`), below the warning band (`0` disables it) |
+| `display.usageWarningThreshold` | 0-100 | 75 | Usage percentage at which usage bars and percentages turn the usage warning colour (pace can still raise the colour) |
+| `display.usageCriticalThreshold` | 0-100 | 90 | Usage percentage at which usage bars and percentages turn the critical colour (pace can still raise the colour) |
 | `display.sevenDayThreshold` | 0-100 | 80 | Show 7-day usage when >= threshold (0 = always) |
 | `display.externalUsagePath` | string | `""` | Optional absolute path to a local usage snapshot file. A leading `~` and `${VAR}` are expanded. Relative paths are ignored. When stdin `rate_limits` are present, `balance_label` is appended and `model_scoped` windows fill in when stdin lacks them; when stdin windows are missing, valid usage windows can be used as a fallback |
 | `display.externalUsageWritePath` | string | `""` | Optional absolute `.json` path in an existing directory. A leading `~` and `${VAR}` are expanded. When stdin `rate_limits` exists, Context Lens writes a private snapshot for other local tools. Relative paths, non-json files, and missing parent directories are ignored |
@@ -154,9 +158,10 @@ Terminal HUD configuration is separate from desktop theme settings.
 | `display.showTodos` | boolean | false | Show todos progress line |
 | `display.showSessionName` | boolean | false | Show the session name: the `/rename` name, or the title Claude Code generated |
 | `display.showSessionTokens` | boolean | false | Show the session's cumulative token totals, e.g. `Tokens 262k (in: 6k, out: 2k, cache: 254k)` |
+| `display.showLastTurnTokens` | boolean | false | Show the tokens used since your last prompt, e.g. `Last turn 48k`. Sits with the `display.showSessionTokens` summary (`sessionTokens` element) and works with or without it |
 | `display.defaultHideSessionTokens` | boolean | true | Hide the session token summary even when `showSessionTokens` is true; set to `false` to show it |
 | `display.showLens` | boolean | false | Show the complete Context Lens breakdown, main/agent totals and custom costs when showTerminal is true. Live capture is independent of this setting. |
-| `display.showAuth` | boolean | false | Show the auth method (subscription plan) of the current login as its own segment at the end of the first line, e.g. `Claude Max 20x`. Derived from the `oauthAccount` block in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json` when the config directory is overridden); shows `API Key` when there is no OAuth login but `ANTHROPIC_API_KEY` is set |
+| `display.showAuth` | boolean | false | Show the auth method (subscription plan) of the current login as its own segment at the end of the first line, e.g. `Claude Max 20x`. Derived from the `oauthAccount` block in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json` when the config directory is overridden); shows `API Key` instead whenever `ANTHROPIC_API_KEY` is set, even if an OAuth login is also present |
 | `display.showAuthUser` | boolean | false | Show the logged-in account (email local part, falling back to profile display name) next to the auth method |
 | `display.authUserFullEmail` | boolean | `false` | Show the full email address when `display.showAuthUser` is enabled. |
 | `display.authUserLength` | number | `8` | Maximum characters of the account name to display before truncating with `…`. `0` shows the full name |
@@ -166,6 +171,8 @@ Terminal HUD configuration is separate from desktop theme settings.
 | `display.showLastResponseAt` | boolean | false | Show how long ago the last assistant response was written |
 | `display.showCompactions` | boolean | false | Show how many context compactions (manual `/compact` or auto) have occurred this session, counted from transcript `compact_boundary` entries, e.g. `Compactions: 2`. Hidden until the first compaction |
 | `display.showCompactionsOnlyWhenPresent` | boolean | true | Hide the compactions indicator when the compaction count is zero |
+| `display.showAgentCount` | boolean | false | Show how many of this session's subagents are still running as a first-line segment, e.g. `Agents: 2`, zero included. Counts every running agent (not only the latest shown on the agents line); tasks open over 12 hours no longer count |
+| `display.showWorkflowCount` | boolean | false | Show how many of this session's workflows are still running as a first-line segment, e.g. `Workflows: 1`, zero included. Tasks open over 12 hours no longer count |
 | `display.showGitFilesInCompact` | boolean | false | Show the recently-changed git files line in the compact layout (always shown in expanded) |
 | `display.showEffortLevel` | boolean | false | Show the current reasoning effort in the model badge. Ultracode renders as `ultracode(xhigh)`, detected from the session transcript so it tracks `/effort` changes made at runtime |
 | `display.effortFormat` | `full` \| `symbol` \| `text` | `full` | How the effort renders when `display.showEffortLevel` is on: symbol and level text (`◑ high`), symbol only (`◑`), or level text only (`high`). Ultracode keeps the full `◕ ultracode(xhigh)` form under `symbol` so the marker is not lost, and levels without a known symbol fall back to the level text |
@@ -173,6 +180,7 @@ Terminal HUD configuration is separate from desktop theme settings.
 | `display.showClaudeCodeVersion` | boolean | false | Show the running Claude Code version, e.g. `CC v2.1.81` |
 | `display.showMemoryUsage` | boolean | false | Show an approximate system RAM usage line in expanded layout |
 | `display.showPromptCache` | boolean | false | Show when the main conversation's prompt cache expires |
+| `display.promptCacheFormat` | `absolute` \| `relative` | `absolute` | How the prompt cache expiry is shown: `absolute` clock time (`Cache ⏱ until 14:30`) or `relative` time left (`Cache ⏱ 4m`, `35s` in the last minute). `relative` ticks between turns when `statusLine.refreshInterval` is set |
 | `display.showCacheHitRate` | boolean | false | Show the session's prompt-cache hit rate as `Cache hit X%` |
 | `display.customLine` | string | `""` | Custom text shown on the first line (80 characters max) |
 | `display.customLinePosition` | `first` \| `last` | `last` | Put the custom text at the start or the end of the first line |
@@ -180,6 +188,7 @@ Terminal HUD configuration is separate from desktop theme settings.
 | `colors.usage` | color value | `brightBlue` | Base color for usage bars and percentages below warning thresholds |
 | `colors.warning` | color value | `yellow` | Warning color for context thresholds and usage warning text |
 | `colors.usageWarning` | color value | `brightMagenta` | Warning color for usage bars and percentages near their threshold |
+| `colors.usageCaution` | color value | `yellow` | Caution color for usage bars and percentages from `display.usageCautionThreshold` up to the warning threshold |
 | `colors.critical` | color value | `red` | Critical color for limit-reached states and critical thresholds |
 | `colors.model` | color value | `cyan` | Color for the model badge such as `[Opus]` |
 | `colors.project` | color value | `yellow` | Color for the project path |

@@ -15,7 +15,7 @@ Context Lens 由 Chin-Jing1998 维护，派生自 [jarrodwatts/claude-hud](https
 
 ## 同步上游 main
 
-2026-11-19 同步基准为上游 `v0.15.3`（`9d2b6fa4df43c8ced61c0c23956fd291551726ac`）。合入父提交为 `5402e8059ccd5b06d0c040e641f9035d9abe7bdc`，保留上游源码、作者和提交结构，清理了 AI 共同作者条目。清理产生了新的提交哈希，GitHub 的提交落后数按原始提交哈希计算。终端 HUD 要求 Node.js 22.18 或更新版本。
+2026-12-19 同步基准为上游 `v0.23.0`（`34bd955b6d42937ab6f34e3bee7c6b3deeade1a7`）。合入父提交为 `8140a7d2e3ca8122d03c793945b2da6dabb3a235`，从前次基线 `5402e8059ccd5b06d0c040e641f9035d9abe7bdc`（上游 `v0.15.3` / `9d2b6fa4df43c8ced61c0c23956fd291551726ac`）连续重放上游提交，保留原作者、时间戳与提交结构，不含 AI 共同作者条目。本项目已全面采用纯 Rust Cargo Workspace 实现，合并上游时需将上游 TypeScript/Node 源码增量同步移植至 `crates/lens-hud-core` 与 `crates/lens-hud-runtime`，并保持语料库（`tests/corpus/`）和金标准（`tests/golden/expected.txt`）对齐。
 
 先确认工作区没有未提交的修改。后续同步以前述上游原始基准定位增量，从对应的合入父提交接续。将本轮准备合入的上游引用设为 `context_lens_upstream_ref`，再执行以下命令。
 
@@ -24,20 +24,24 @@ git status --short
 git switch main
 git pull --ff-only origin main
 git fetch upstream main
-git merge --no-edit "$context_lens_upstream_ref"
-npm ci
-npm test
+git merge --no-commit --no-ff "$context_lens_upstream_ref"
+# 清理遗留 TypeScript/Node 文件、解决文档与金标准冲突，并将上游增量移植到 Rust crates
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo xtask arch-check
+git commit
 git push origin main
 ```
 
-如果 `git merge` 报告冲突，停止后续步骤，先解决冲突并检查 Context Lens 的插件名、安装命令、配置目录、环境变量和仓库链接。保留上游的功能修复，同时保留本项目身份。解决后提交合并、运行测试并推送。不要使用 `reset --hard`、强制推送或 `gh repo sync --force` 替换本项目的提交。
+如果 `git merge` 报告冲突，停止后续步骤，先解决冲突并检查 Context Lens 的插件名、安装命令、配置目录、环境变量和仓库链接。保留上游的功能修复，同时保留本项目身份与纯 Rust 架构。解决后提交合并、运行测试并推送。不要使用 `reset --hard`、强制推送或 `gh repo sync --force` 替换本项目的提交。
 
 再把通过验证的主分支合入开发分支：
 
 ```bash
 git switch codex/hud-multi-client
 git merge --no-edit main
-npm test
+cargo test --workspace
 git push origin codex/hud-multi-client
 ```
 
@@ -63,8 +67,7 @@ git remote set-url --push upstream DISABLED
 git config remote.pushDefault origin
 gh repo set-default Chin-Jing1998/context-lens
 git fetch upstream main
-npm ci
-npm test
+cargo test --workspace
 ```
 
 `upstream` 的推送地址故意设为 `DISABLED`，避免把本项目改动误推向原作者仓库；拉取地址不受影响。

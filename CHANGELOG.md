@@ -4,6 +4,10 @@ All notable changes to Context Lens are documented in this file. Earlier Claude 
 
 ## [Unreleased]
 
+### 上游同步
+
+- 合入 Claude HUD `v0.15.4` 至 `v0.23.0`（`34bd955`）并完成纯 Rust 移植：新增 `gitStatus.protectedBranches` 受保护分支告警、`display.showLastTurnTokens` 上一轮词元统计、`display.showAgentCount` 与 `display.showWorkflowCount` 运行中子代理和工作流计数、`display.promptCacheFormat` 相对过期时间显示、`display.usageCautionThreshold` / `usageWarningThreshold` / `usageCriticalThreshold` 与 `colors.usageCaution` 用量阈值分层、巴西葡萄牙语（`pt-BR`）界面文本、`compactions` 排序定位，以及紧凑行分段排序、运行中 `Bash` 命令截断、分叉会话 `task-notification` 完结识别、拒绝授权的 MCP 调用错误状态隔离、多用量窗口 `5h` 标签、`contextValue: "both"` 跨压缩窗口分母保护与 `⏱` 单空格排版修复。
+
 ## [0.14.5] - 2026-12-12
 
 ### 修复

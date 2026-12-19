@@ -10,13 +10,14 @@ use crate::parsers::{
 use crate::render::colors::{custom, dim, label, model as model_color, project as project_color};
 use crate::render::vcs::vcs_part;
 use crate::render::{Frame, Layout};
+use crate::types::{OpenTaskKind, SessionTokenUsage};
 use lens_types::ansi::text_width;
 use lens_types::{
     display_label, format_session_duration, format_tokens, format_usd, safe_hyperlink,
     sanitize_display_text, truncate_string,
 };
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use url::Url;
 
@@ -78,35 +79,29 @@ pub fn bar_label(
 }
 
 pub fn order_parts(parts: &[Part], order: &[FirstLineSegment]) -> Vec<String> {
-    let mut slots = Vec::new();
-    let mut by_key: HashMap<FirstLineSegment, Vec<String>> = HashMap::new();
-    let mut key_insertion_order = Vec::new();
+    let Some(first) = parts.iter().position(|p| p.key.is_some()) else {
+        return parts.iter().map(|p| p.text.clone()).collect();
+    };
+    if order.is_empty() {
+        return parts.iter().map(|p| p.text.clone()).collect();
+    }
 
-    for (idx, part) in parts.iter().enumerate() {
-        if let Some(k) = part.key {
-            slots.push(idx);
-            if !by_key.contains_key(&k) {
-                key_insertion_order.push(k);
+    let listed: HashSet<FirstLineSegment> = order.iter().copied().collect();
+    let mut result = Vec::with_capacity(parts.len());
+    for part in &parts[..first] {
+        result.push(part.text.clone());
+    }
+    for key in order {
+        for part in parts {
+            if part.key == Some(*key) {
+                result.push(part.text.clone());
             }
-            by_key.entry(k).or_default().push(part.text.clone());
         }
     }
-
-    let mut reordered = Vec::with_capacity(slots.len());
-    for k in order {
-        if let Some(texts) = by_key.remove(k) {
-            reordered.extend(texts);
+    for part in &parts[first..] {
+        if part.key.is_none_or(|k| !listed.contains(&k)) {
+            result.push(part.text.clone());
         }
-    }
-    for k in key_insertion_order {
-        if let Some(texts) = by_key.remove(&k) {
-            reordered.extend(texts);
-        }
-    }
-
-    let mut result: Vec<String> = parts.iter().map(|p| p.text.clone()).collect();
-    for (slot, text) in slots.into_iter().zip(reordered) {
-        result[slot] = text;
     }
     result
 }
@@ -443,7 +438,7 @@ pub fn duration_part(f: &Frame<'_>) -> Option<String> {
     if dur.is_empty() {
         return None;
     }
-    labeled(f, Some(format!("⏱️  {dur}")))
+    labeled(f, Some(format!("⏱ {dur}")))
 }
 
 pub fn extra_part(f: &Frame<'_>) -> Option<String> {
@@ -564,39 +559,114 @@ pub fn config_count_parts(f: &Frame<'_>, mcp_suffix: &str) -> Vec<String> {
     out
 }
 
-pub fn session_tokens_summary(f: &Frame<'_>, prefix: &str) -> Option<String> {
-    let tokens = f.ctx.transcript.session_tokens.as_ref()?;
-    let total = tokens.input_tokens
+fn total_tokens(tokens: &SessionTokenUsage) -> u64 {
+    tokens.input_tokens
         + tokens.output_tokens
         + tokens.cache_creation_tokens
-        + tokens.cache_read_tokens;
-    if total == 0 {
-        return None;
+        + tokens.cache_read_tokens
+}
+
+pub fn session_tokens_summary(f: &Frame<'_>, prefix: &str) -> Option<String> {
+    let display = &f.ctx.config.display;
+    let mut segments = Vec::new();
+    if display.show_session_tokens
+        && !display.default_hide_session_tokens
+        && let Some(tokens) = f.ctx.transcript.session_tokens.as_ref()
+    {
+        let total = total_tokens(tokens);
+        if total > 0 {
+            let mut parts = vec![
+                format!(
+                    "{}: {}",
+                    t(f.lang(), MessageKey::FormatIn),
+                    format_tokens(tokens.input_tokens)
+                ),
+                format!(
+                    "{}: {}",
+                    t(f.lang(), MessageKey::FormatOut),
+                    format_tokens(tokens.output_tokens)
+                ),
+            ];
+            let cache = tokens.cache_creation_tokens + tokens.cache_read_tokens;
+            if cache > 0 {
+                parts.push(format!(
+                    "{}: {}",
+                    t(f.lang(), MessageKey::FormatCache),
+                    format_tokens(cache)
+                ));
+            }
+            segments.push(format!(
+                "{prefix} {} ({})",
+                format_tokens(total),
+                parts.join(", ")
+            ));
+        }
     }
-    let mut parts = vec![
-        format!(
-            "{}: {}",
-            t(f.lang(), MessageKey::FormatIn),
-            format_tokens(tokens.input_tokens)
-        ),
-        format!(
-            "{}: {}",
-            t(f.lang(), MessageKey::FormatOut),
-            format_tokens(tokens.output_tokens)
-        ),
-    ];
-    let cache = tokens.cache_creation_tokens + tokens.cache_read_tokens;
-    if cache > 0 {
-        parts.push(format!(
-            "{}: {}",
-            t(f.lang(), MessageKey::FormatCache),
-            format_tokens(cache)
-        ));
+    if display.show_last_turn_tokens
+        && let Some(turn) = f.ctx.transcript.last_turn_tokens.as_ref()
+    {
+        let total = total_tokens(turn);
+        if total > 0 {
+            segments.push(format!(
+                "{} {}",
+                t(f.lang(), MessageKey::LabelLastTurn),
+                format_tokens(total)
+            ));
+        }
     }
-    Some(label(
-        &format!("{prefix} {} ({})", format_tokens(total), parts.join(", ")),
-        &f.ctx.config.colors,
-    ))
+    if segments.is_empty() {
+        None
+    } else {
+        let colors = &f.ctx.config.colors;
+        Some(
+            segments
+                .into_iter()
+                .map(|s| label(&s, colors))
+                .collect::<Vec<_>>()
+                .join(&format!(" {} ", label("│", colors))),
+        )
+    }
+}
+
+const OPEN_TASK_STALE_MS: i64 = 12 * 60 * 60 * 1000;
+
+fn running_count(f: &Frame<'_>, kind: OpenTaskKind) -> usize {
+    f.ctx
+        .transcript
+        .open_tasks
+        .iter()
+        .filter(|task| task.kind == kind && f.now_ms - task.start_time_ms <= OPEN_TASK_STALE_MS)
+        .count()
+}
+
+pub fn agent_count_part(f: &Frame<'_>) -> Option<String> {
+    if f.ctx.config.display.show_agent_count {
+        labeled(
+            f,
+            Some(format!(
+                "{}: {}",
+                t(f.lang(), MessageKey::LabelAgents),
+                running_count(f, OpenTaskKind::Agent)
+            )),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn workflow_count_part(f: &Frame<'_>) -> Option<String> {
+    if f.ctx.config.display.show_workflow_count {
+        labeled(
+            f,
+            Some(format!(
+                "{}: {}",
+                t(f.lang(), MessageKey::LabelWorkflows),
+                running_count(f, OpenTaskKind::Workflow)
+            )),
+        )
+    } else {
+        None
+    }
 }
 
 pub fn compactions_part(f: &Frame<'_>) -> Option<String> {
