@@ -9,7 +9,7 @@ fn skia_color(c: Rgba) -> Color {
 
 fn rgba_to_premul_bgra(pixmap: &Pixmap) -> Vec<u8> {
     let mut out = pixmap.data().to_vec();
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px.swap(0, 2); // tiny-skia is premultiplied RGBA -> Win32 UpdateLayeredWindow expects premultiplied BGRA
     }
     out
