@@ -587,6 +587,7 @@ pub enum ActivityKind {
 pub enum ActivityStatus {
     Succeeded,
     Failed,
+    Rejected,
     Running,
     Unknown,
 }
@@ -628,6 +629,8 @@ pub struct ActivityCounts {
     pub total: u64,
     pub succeeded: u64,
     pub failed: u64,
+    #[serde(default)]
+    pub rejected: u64,
     pub running: u64,
     pub unknown: u64,
     pub duration_ms: Option<u64>,
@@ -643,6 +646,8 @@ pub struct ActivityGroup {
     pub total: u64,
     pub succeeded: u64,
     pub failed: u64,
+    #[serde(default)]
+    pub rejected: u64,
     pub running: u64,
     pub unknown: u64,
     pub duration_ms: Option<u64>,
@@ -655,6 +660,8 @@ pub struct ActivitySummary {
     pub total: u64,
     pub succeeded: u64,
     pub failed: u64,
+    #[serde(default)]
+    pub rejected: u64,
     pub running: u64,
     pub unknown: u64,
     pub duration_ms: Option<u64>,
@@ -732,6 +739,39 @@ pub struct QuotaLimit {
     pub remaining_amount: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageThresholds {
+    pub caution: f64,
+    pub warning: f64,
+    pub critical: f64,
+}
+
+impl UsageThresholds {
+    pub const fn default_bands() -> Self {
+        Self {
+            caution: 0.0,
+            warning: 70.0,
+            critical: 85.0,
+        }
+    }
+
+    pub fn band(self, percent: f64) -> &'static str {
+        if !percent.is_finite() {
+            return "normal";
+        }
+        if percent >= self.critical {
+            "critical"
+        } else if percent >= self.warning {
+            "warning"
+        } else if self.caution > 0.0 && self.caution < self.warning && percent >= self.caution {
+            "caution"
+        } else {
+            "normal"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTelemetry {
@@ -753,6 +793,16 @@ pub struct SessionTelemetry {
     pub added_dirs: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_agents: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_workflows: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_branch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_thresholds: Option<UsageThresholds>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1238,4 +1288,86 @@ pub struct PricingResponse {
     pub currency: String,
     pub prices: BTreeMap<String, Rate>,
     pub catalog: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudConfigKeySchema {
+    pub key: String,
+    pub kind: String,
+    pub default: serde_json::Value,
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub overridden: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudConfigResponse {
+    pub path: String,
+    pub config: serde_json::Value,
+    pub base: serde_json::Value,
+    pub override_values: serde_json::Value,
+    pub problems: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_unreadable: Option<String>,
+    pub keys: Vec<HudConfigKeySchema>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudConfigPatchRequest {
+    #[serde(default)]
+    pub updates: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub undo: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticStatus {
+    Ok,
+    Warning,
+    Error,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticItem {
+    pub id: String,
+    pub category: String,
+    pub label: String,
+    pub status: DiagnosticStatus,
+    pub value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsResponse {
+    pub version: String,
+    pub platform: String,
+    pub port: u16,
+    pub sse_clients: u64,
+    pub watcher_active: bool,
+    pub status_line_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accessibility_trusted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_agent_backups: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_session: Option<String>,
+    pub active_reason: String,
+    pub config_problems: Vec<String>,
+    pub findings: Vec<String>,
+    pub items: Vec<DiagnosticItem>,
+    pub captured_at: String,
 }

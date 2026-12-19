@@ -4,6 +4,9 @@ mod components;
 mod format;
 mod state;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gloo_timers::callback::Interval;
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Reflect;
@@ -12,8 +15,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
-    BeforeUnloadEvent, CustomEvent, Event, HtmlInputElement, HtmlSelectElement,
-    HtmlTextAreaElement, KeyboardEvent, MediaQueryListEvent, MutationObserver,
+    BeforeUnloadEvent, CustomEvent, Event, EventSource, HtmlInputElement, HtmlSelectElement,
+    HtmlTextAreaElement, KeyboardEvent, MediaQueryListEvent, MessageEvent, MutationObserver,
     MutationObserverInit, ResizeObserver,
 };
 
@@ -291,14 +294,61 @@ fn setup_global_runtime(app: AppState, main_ref: NodeRef<html::Main>) {
     });
     ticker.forget();
 
-    // Startup handshake + initial active fetch + 2000ms non-overlapping polling loop.
+    // Event-driven SSE push stream (`/api/events`) backed by server file watcher.
+    if let Ok(es) = EventSource::new("/api/events") {
+        let on_connected = Closure::<dyn Fn(MessageEvent)>::new(move |_ev: MessageEvent| {
+            app.sse_connected.set(true);
+        });
+        let _ =
+            es.add_event_listener_with_callback("connected", on_connected.as_ref().unchecked_ref());
+        on_connected.forget();
+
+        let last_push = Rc::new(Cell::new(0.0f64));
+        let last_push_cb = Rc::clone(&last_push);
+        let on_change = Closure::<dyn Fn(MessageEvent)>::new(move |_ev: MessageEvent| {
+            let now = js_sys::Date::now();
+            if now - last_push_cb.get() < 200.0 {
+                return;
+            }
+            last_push_cb.set(now);
+            spawn_local(async move {
+                if !has_bridge() {
+                    app.refresh_active().await;
+                }
+                app.refresh_snapshot().await;
+                let island = get_root_dataset("island");
+                if app.active_cost_page.get_untracked() == CostPage::Query
+                    && (!has_bridge() || island.as_deref() == Some("cost"))
+                {
+                    app.refresh_costs(false).await;
+                }
+            });
+        });
+        let _ = es.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
+        on_change.forget();
+
+        let on_error = Closure::<dyn Fn(Event)>::new(move |_ev: Event| {
+            app.sse_connected.set(false);
+        });
+        let _ = es.add_event_listener_with_callback("error", on_error.as_ref().unchecked_ref());
+        on_error.forget();
+
+        std::mem::forget(es);
+    }
+
+    // Startup handshake + initial active fetch + adaptive fallback polling loop.
     app.notify_desktop("ready", &[]);
     spawn_local(async move {
         app.refresh_active().await;
     });
     spawn_local(async move {
         loop {
-            TimeoutFuture::new(2_000).await;
+            let delay_ms = if app.sse_connected.get_untracked() {
+                12_000
+            } else {
+                2_000
+            };
+            TimeoutFuture::new(delay_ms).await;
             if !has_bridge() {
                 app.refresh_active().await;
             }

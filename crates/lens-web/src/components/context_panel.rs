@@ -1,4 +1,4 @@
-use lens_types::{Accuracy, ContextView, Segment};
+use lens_types::{Accuracy, ContextView, Segment, UsageThresholds};
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -218,6 +218,26 @@ pub fn ContextPanel() -> impl IntoView {
         })
     });
 
+    let usage_band = Memo::new(move |_| {
+        let p = primary_percent.get()?;
+        let th = app.latest.with(|snap| {
+            snap.as_ref()
+                .and_then(|s| s.telemetry.as_ref())
+                .and_then(|t| t.usage_thresholds)
+                .unwrap_or_else(UsageThresholds::default_bands)
+        });
+        Some(th.band(p))
+    });
+
+    let protected_branch = Memo::new(move |_| {
+        app.latest.with(|snap| {
+            snap.as_ref()
+                .and_then(|s| s.telemetry.as_ref())
+                .and_then(|t| t.protected_branch)
+                == Some(true)
+        })
+    });
+
     let context_title = move || {
         app.latest.with(|snap| match snap.as_ref() {
             Some(s) if s.session.client == "claude" => "上下文窗口",
@@ -316,6 +336,9 @@ pub fn ContextPanel() -> impl IntoView {
             }
             if let Some(rc) = s.context.remaining_before_compaction {
                 parts.push(format!("距自动压缩 {}", exact_u64(rc)));
+            }
+            if let Some(turn_tok) = s.telemetry.as_ref().and_then(|t| t.last_turn_tokens) {
+                parts.push(format!("上一轮 {}", count_u64(Some(turn_tok))));
             }
             parts.join(" · ")
         })
@@ -428,23 +451,31 @@ pub fn ContextPanel() -> impl IntoView {
     view! {
         <section
             class="context-panel surface"
-            class:state-warning=move || {
-                primary_percent.get().is_some_and(|p| (70.0..85.0).contains(&p))
-            }
-            class:state-critical=move || primary_percent.get().is_some_and(|p| p >= 85.0)
+            class:state-caution=move || usage_band.get() == Some("caution")
+            class:state-warning=move || usage_band.get() == Some("warning")
+            class:state-critical=move || usage_band.get() == Some("critical")
             data-detail-page=move || active_page.get().as_str()
             aria-labelledby="context-title"
         >
             <div class="section-heading">
                 <h1 id="context-title">{context_title}</h1>
-                <span
-                    id="context-model"
-                    class="caption"
-                    hidden=move || context_model.get().is_empty()
-                    title=move || context_model.get()
-                >
-                    {move || context_model.get()}
-                </span>
+                <div class="section-heading-meta">
+                    <span
+                        id="context-protected"
+                        class="protected-badge"
+                        hidden=move || !protected_branch.get()
+                    >
+                        "受保护分支"
+                    </span>
+                    <span
+                        id="context-model"
+                        class="caption"
+                        hidden=move || context_model.get().is_empty()
+                        title=move || context_model.get()
+                    >
+                        {move || context_model.get()}
+                    </span>
+                </div>
             </div>
             <div class="context-value">
                 <strong id="context-percent" class="number hero-number">

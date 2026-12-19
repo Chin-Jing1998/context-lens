@@ -694,6 +694,7 @@ pub fn DetailLedger(
         vec![
             ("", "全部状态"),
             ("failed", "仅失败"),
+            ("rejected", "已拒绝"),
             ("succeeded", "仅成功"),
             ("running", "运行中"),
             ("unknown", "结果未知"),

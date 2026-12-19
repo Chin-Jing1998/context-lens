@@ -5,6 +5,7 @@ use crate::model::{
 };
 use crate::platform::macos::ax::{CFArrayRef, CFIndex, CFTypeRef, cf_string_to_rust};
 use anyhow::{Result, bail};
+use lens_types::UsageThresholds;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, msg_send};
@@ -461,6 +462,8 @@ pub(crate) fn draw_ball_in_context(
     percent: Option<f64>,
     used_tokens: Option<f64>,
     window_estimated: bool,
+    thresholds: UsageThresholds,
+    protected_branch: bool,
     style: LensUIStyle,
     dark: bool,
     pressed_highlight: bool,
@@ -588,15 +591,20 @@ pub(crate) fn draw_ball_in_context(
             },
         );
 
-        // Progress arc
+        // Progress arc (4-band usage thresholds)
         if let Some(p) = percent.filter(|v| v.is_finite() && *v >= 0.0) {
             let clamped = p.clamp(0.0, 100.0);
-            let ring_color = if p >= 90.0 {
-                Rgba::hex(0xFF3B30, 1.0)
-            } else if p >= 70.0 {
-                Rgba::hex(0xFF9500, 1.0)
-            } else {
-                accent
+            let ring_color = match thresholds.band(p) {
+                "critical" => Rgba::hex(0xFF3B30, 1.0),
+                "warning" => Rgba::hex(0xFF9500, 1.0),
+                "caution" => {
+                    if dark {
+                        Rgba::hex(0xFFD60A, 1.0)
+                    } else {
+                        Rgba::hex(0xC79100, 1.0)
+                    }
+                }
+                _ => accent,
             };
             CGContextSetLineWidth(ctx, 2.0);
             CGContextSetLineCap(ctx, K_CG_LINE_CAP_ROUND);
@@ -612,6 +620,27 @@ pub(crate) fn draw_ball_in_context(
                 1,
             );
             CGContextStrokePath(ctx);
+        }
+
+        // Protected-branch alert rim when working on main/master/protected branches
+        if protected_branch {
+            let alert_rim = bounds.inset(1.5, 1.5);
+            let alert_c = Rgba::hex(0xFF3B30, 0.92);
+            CGContextSetLineWidth(ctx, 1.6);
+            CGContextSetRGBStrokeColor(ctx, alert_c.r, alert_c.g, alert_c.b, alert_c.a);
+            CGContextStrokeEllipseInRect(
+                ctx,
+                CGRect {
+                    origin: CGPoint {
+                        x: alert_rim.origin.x,
+                        y: alert_rim.origin.y,
+                    },
+                    size: CGSize {
+                        width: alert_rim.size.width,
+                        height: alert_rim.size.height,
+                    },
+                },
+            );
         }
 
         // CoreText reading centered on visual glyph ink bounds
@@ -796,6 +825,22 @@ pub fn render_ball_rgba(
     tokens: Option<f64>,
     style: LensUIStyle,
 ) -> Result<Vec<u8>> {
+    render_ball_rgba_with_state(
+        percent,
+        tokens,
+        style,
+        UsageThresholds::default_bands(),
+        false,
+    )
+}
+
+pub fn render_ball_rgba_with_state(
+    percent: Option<f64>,
+    tokens: Option<f64>,
+    style: LensUIStyle,
+    thresholds: UsageThresholds,
+    protected_branch: bool,
+) -> Result<Vec<u8>> {
     let w = 56usize;
     let h = 56usize;
     let bpr = w * 4;
@@ -821,6 +866,8 @@ pub fn render_ball_rgba(
             percent,
             tokens,
             false,
+            thresholds,
+            protected_branch,
             style,
             false,
             false,
@@ -846,6 +893,42 @@ pub fn self_test_native_rendering() -> Result<()> {
     }
     if cleared != unknown {
         bail!("Unknown sessions must clear previous token reading");
+    }
+    let normal_band = render_ball_rgba_with_state(
+        Some(75.0),
+        None,
+        default_style,
+        UsageThresholds {
+            caution: 80.0,
+            warning: 90.0,
+            critical: 95.0,
+        },
+        false,
+    )?;
+    let caution_band = render_ball_rgba_with_state(
+        Some(75.0),
+        None,
+        default_style,
+        UsageThresholds {
+            caution: 70.0,
+            warning: 85.0,
+            critical: 95.0,
+        },
+        false,
+    )?;
+    if normal_band == caution_band {
+        bail!("4-band caution threshold must visually change progress arc color");
+    }
+    let protected_pixels = render_ball_rgba_with_state(
+        Some(30.0),
+        None,
+        default_style,
+        UsageThresholds::default_bands(),
+        true,
+    )?;
+    let normal_30 = render_ball_rgba(Some(30.0), None, default_style)?;
+    if protected_pixels == normal_30 {
+        bail!("Protected branch state must render alert rim on floating ball");
     }
 
     // Verify all 9 themes render cleanly and resolve actual CoreText fonts & 5pt glyph gap

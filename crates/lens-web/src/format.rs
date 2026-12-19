@@ -390,6 +390,7 @@ pub fn activity_status_label(status: ActivityStatus) -> &'static str {
     match status {
         ActivityStatus::Succeeded => "成功",
         ActivityStatus::Failed => "失败",
+        ActivityStatus::Rejected => "已拒绝",
         ActivityStatus::Running => "运行中",
         ActivityStatus::Unknown => "结果未知",
     }
@@ -399,6 +400,7 @@ pub fn activity_status_str(status: ActivityStatus) -> &'static str {
     match status {
         ActivityStatus::Succeeded => "succeeded",
         ActivityStatus::Failed => "failed",
+        ActivityStatus::Rejected => "rejected",
         ActivityStatus::Running => "running",
         ActivityStatus::Unknown => "unknown",
     }
@@ -408,6 +410,7 @@ pub fn detail_state_label(status: &str) -> &'static str {
     match status {
         "succeeded" => "成功",
         "failed" => "失败",
+        "rejected" => "已拒绝",
         "running" => "运行中",
         "unknown" => "状态未知",
         "completed" => "已完成",

@@ -694,6 +694,35 @@ pub fn read_agy_session(
                     complete: false,
                 }),
             );
+            if step_cols.contains("status") {
+                let open_sql = format!(
+                    "SELECT CASE WHEN length(metadata) <= {MAX_BLOB} THEN metadata END AS metadata \
+                     FROM steps WHERE status = 2 ORDER BY idx DESC LIMIT 32"
+                );
+                if let Ok(mut stmt) = db.prepare(&open_sql)
+                    && let Ok(mut rows) = stmt.query([])
+                {
+                    while let Ok(Some(row)) = rows.next() {
+                        if let Ok(Some(meta_bytes)) = row.get::<_, Option<Vec<u8>>>(0)
+                            && let Ok(meta) = fields(&meta_bytes, &[1, 4])
+                            && let Ok(call) = nested(meta.get(&4), &[2])
+                        {
+                            let tool = wire_string(call.get(&2));
+                            if matches!(
+                                tool.as_str(),
+                                "invoke_subagent" | "spawn_agent" | "Agent" | "Task"
+                            ) {
+                                let ts = wire_timestamp(meta.get(&1))
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|s| parse_iso_ms(Some(&s)))
+                                    .unwrap_or_else(|| Utc::now().timestamp_millis());
+                                result.open_agents.push(ts);
+                            }
+                        }
+                    }
+                }
+            }
         }
         let cp_sql = format!(
             "SELECT idx, length(metadata) AS bytes, \
@@ -751,6 +780,28 @@ pub fn read_agy_session(
     result.requests.reverse();
     result.requests = merge_requests(&result.requests);
 
+    if !usage_only && !result.requests.is_empty() {
+        let mut turn_tokens = 0u64;
+        if let Some(user_ms) = file.last_user_at {
+            for r in &result.requests {
+                if parse_iso_ms(Some(&r.at)).is_some_and(|t| t >= user_ms) {
+                    turn_tokens = turn_tokens.saturating_add(r.input.saturating_add(r.output));
+                }
+            }
+        }
+        if turn_tokens == 0
+            && let Some(lat) = result.requests.last()
+        {
+            turn_tokens = lat.input.saturating_add(lat.output);
+        }
+        if turn_tokens > 0 {
+            result
+                .telemetry
+                .get_or_insert_with(SessionTelemetry::default)
+                .last_turn_tokens = Some(turn_tokens);
+        }
+    }
+
     if result.used.is_none()
         && result.at.is_none()
         && let Some(ref lat) = latest
@@ -802,6 +853,9 @@ pub fn read_agy_transcript(
     let reader = BufReader::new(f);
     let mut first: Option<i64> = None;
     let mut last: Option<i64> = None;
+    let mut turn_tokens = 0u64;
+    let mut running_agent_steps: HashMap<u64, i64> = HashMap::new();
+    let mut pending_agent_batch: Option<(u64, HashSet<usize>)> = None;
 
     for line_res in reader.lines() {
         let Ok(line) = line_res else {
@@ -849,6 +903,39 @@ pub fn read_agy_transcript(
             continue;
         }
         let etype = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        if !usage_only && let Some(idx) = index {
+            if etype == "USER_INPUT" {
+                turn_tokens = 0;
+                pending_agent_batch = None;
+            } else if etype == "PLANNER_RESPONSE" {
+                if let Some(tools) = entry.get("tool_calls").and_then(Value::as_array) {
+                    let agent_offsets: HashSet<usize> = tools
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(pos, t)| {
+                            let name = t.as_object()?.get("name")?.as_str()?;
+                            matches!(name, "invoke_subagent" | "spawn_agent" | "Agent" | "Task")
+                                .then_some(pos)
+                        })
+                        .collect();
+                    pending_agent_batch =
+                        (!agent_offsets.is_empty()).then_some((idx, agent_offsets));
+                } else {
+                    pending_agent_batch = None;
+                }
+            } else if let Some((batch_idx, ref offsets)) = pending_agent_batch
+                && idx > batch_idx
+                && offsets.contains(&((idx - batch_idx - 1) as usize))
+            {
+                let st = entry.get("status").and_then(Value::as_str).unwrap_or("");
+                if st == "RUNNING" {
+                    running_agent_steps
+                        .insert(idx, at.unwrap_or_else(|| Utc::now().timestamp_millis()));
+                } else {
+                    running_agent_steps.remove(&idx);
+                }
+            }
+        }
         let Some(idx) = index else {
             continue;
         };
@@ -891,12 +978,22 @@ pub fn read_agy_transcript(
             result.used = (req.input > 0).then_some(req.input);
             result.at = Some(req.at.clone());
         }
+        if !usage_only {
+            turn_tokens = turn_tokens.saturating_add(req.input.saturating_add(req.output));
+        }
         result.requests.push(req);
     }
 
     result.requests = merge_requests(&result.requests);
     if !usage_only {
         result.activity = Some(activities.finish(result.complete));
+        if turn_tokens > 0 {
+            result
+                .telemetry
+                .get_or_insert_with(SessionTelemetry::default)
+                .last_turn_tokens = Some(turn_tokens);
+        }
+        result.open_agents.extend(running_agent_steps.into_values());
     }
     if first.is_some() {
         result.timing = Some(TimingLog {

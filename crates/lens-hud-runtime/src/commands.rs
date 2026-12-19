@@ -326,12 +326,12 @@ fn sample_stdin_value() -> Value {
     })
 }
 
-fn cmd_doctor(
+pub fn doctor_report(
     claude_paths: &ClaudePaths,
     logic_paths: &LogicPaths,
     loaded: &LoadedConfig,
     now_ms: i64,
-) -> CommandOutput {
+) -> Value {
     type SettingsEntry = (&'static str, PathBuf, Option<Map<String, Value>>);
     let mut settings_list: Vec<SettingsEntry> = Vec::new();
     if let Some(proj) = &logic_paths.project {
@@ -448,7 +448,7 @@ fn cmd_doctor(
         None => json!({ "kind": "none" }),
     };
 
-    let payload = json!({
+    json!({
         "runtime": {
             "name": "rust",
             "version": env!("CARGO_PKG_VERSION"),
@@ -465,8 +465,16 @@ fn cmd_doctor(
             "problems": loaded.problems,
         },
         "findings": findings,
-    });
+    })
+}
 
+fn cmd_doctor(
+    claude_paths: &ClaudePaths,
+    logic_paths: &LogicPaths,
+    loaded: &LoadedConfig,
+    now_ms: i64,
+) -> CommandOutput {
+    let payload = doctor_report(claude_paths, logic_paths, loaded, now_ms);
     let pretty = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned());
     CommandOutput {
         lines: pretty.lines().map(ToOwned::to_owned).collect(),

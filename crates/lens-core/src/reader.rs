@@ -45,6 +45,8 @@ pub struct ParsedSession {
     pub message_breakdown: Option<Vec<MessageSegment>>,
     pub quota: Option<Vec<QuotaLimit>>,
     pub telemetry: Option<SessionTelemetry>,
+    pub open_agents: Vec<i64>,
+    pub open_workflows: Vec<i64>,
 }
 
 impl ParsedSession {
@@ -69,6 +71,8 @@ impl ParsedSession {
             message_breakdown: None,
             quota: None,
             telemetry: None,
+            open_agents: Vec::new(),
+            open_workflows: Vec::new(),
         }
     }
 }
@@ -171,6 +175,381 @@ fn context_diagnostic(val: Option<&Value>, at: &str) -> BTreeMap<Category, Measu
     out
 }
 
+static RE_OPEN_TOOL_USE_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"<tool-use-id>([^<]+)</tool-use-id>").unwrap_or_else(|_| unreachable!())
+});
+static RE_OPEN_TASK_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<task-id>([^<]+)</task-id>").unwrap_or_else(|_| unreachable!()));
+
+#[derive(Default)]
+struct TurnAndTaskTracker {
+    turn_pending: bool,
+    turn_usage_by_id: HashMap<String, (u64, u64)>,
+    turn_idless_tokens: u64,
+    codex_last_usage_tokens: u64,
+    // key: tool_use_id / call_id -> (is_workflow, start_ms, background)
+    open_tasks: HashMap<String, (bool, i64, bool)>,
+    task_id_to_key: HashMap<String, String>,
+    pending_stops: HashMap<String, String>,
+}
+
+impl TurnAndTaskTracker {
+    fn ts_ms(at: &str) -> i64 {
+        DateTime::parse_from_rfc3339(at)
+            .ok()
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0)
+    }
+
+    fn close_task(&mut self, key: &str) {
+        self.open_tasks.remove(key);
+        self.task_id_to_key.retain(|_, v| v != key);
+    }
+
+    fn close_by_notice(&mut self, text: &str) {
+        let tuid = RE_OPEN_TOOL_USE_ID
+            .captures(text)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().trim().to_owned());
+        let tid = RE_OPEN_TASK_ID
+            .captures(text)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().trim().to_owned());
+        let target = tuid
+            .as_deref()
+            .filter(|id| self.open_tasks.contains_key(*id))
+            .map(ToOwned::to_owned)
+            .or_else(|| tid.and_then(|id| self.task_id_to_key.get(&id).cloned()));
+        if let Some(k) = target {
+            self.close_task(&k);
+        }
+    }
+
+    fn is_claude_user_turn(entry: &Map<String, Value>) -> bool {
+        if entry.get("isMeta").and_then(Value::as_bool) == Some(true)
+            || entry.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
+        {
+            return false;
+        }
+        let Some(content) = entry
+            .get("message")
+            .and_then(Value::as_object)
+            .and_then(|m| m.get("content"))
+        else {
+            return false;
+        };
+        let is_non_prompt_tag = |s: &str| {
+            let t = s.trim_start();
+            t.starts_with("<task-notification>")
+                || t.starts_with("<command-name>")
+                || t.starts_with("<local-command-")
+        };
+        match content {
+            Value::String(s) => !s.trim().is_empty() && !is_non_prompt_tag(s),
+            Value::Array(arr) => {
+                if arr.is_empty() {
+                    return false;
+                }
+                let has_tool_result = arr.iter().any(|b| {
+                    b.as_object()
+                        .and_then(|o| o.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("tool_result")
+                });
+                if has_tool_result {
+                    return false;
+                }
+                let first_text = arr.iter().find_map(|b| {
+                    b.as_object()
+                        .filter(|o| o.get("type").and_then(Value::as_str) == Some("text"))
+                        .and_then(|o| o.get("text"))
+                        .and_then(Value::as_str)
+                });
+                first_text.is_none_or(|t| !is_non_prompt_tag(t))
+            }
+            _ => false,
+        }
+    }
+
+    fn accept_claude_event(&mut self, entry: &Map<String, Value>, at: &str) {
+        let etype = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        if etype == "queue-operation"
+            && entry.get("operation").and_then(Value::as_str) == Some("enqueue")
+            && let Some(content) = entry.get("content").and_then(Value::as_str)
+        {
+            self.close_by_notice(content);
+            return;
+        }
+        if etype == "attachment"
+            && let Some(a) = entry.get("attachment").and_then(Value::as_object)
+        {
+            let atype = a.get("type").and_then(Value::as_str).unwrap_or("");
+            if atype == "task_status"
+                && matches!(
+                    a.get("status").and_then(Value::as_str),
+                    Some("completed" | "failed")
+                )
+                && let Some(tid) = a.get("taskId").and_then(Value::as_str)
+                && let Some(target) = self.task_id_to_key.get(tid).cloned()
+            {
+                self.close_task(&target);
+            } else if atype == "queued_command"
+                && let Some(prompt) = a.get("prompt").and_then(Value::as_str)
+            {
+                self.close_by_notice(prompt);
+            }
+            return;
+        }
+        if etype == "user" {
+            if let Some(content) = entry
+                .get("message")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get("content"))
+            {
+                match content {
+                    Value::String(s) if s.contains("<task-notification>") => {
+                        self.close_by_notice(s);
+                    }
+                    Value::Array(arr) => {
+                        for b in arr {
+                            if let Some(t) = b
+                                .as_object()
+                                .and_then(|o| o.get("text"))
+                                .and_then(Value::as_str)
+                                && t.contains("<task-notification>")
+                            {
+                                self.close_by_notice(t);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if Self::is_claude_user_turn(entry) {
+                self.turn_pending = true;
+            }
+        }
+        if !matches!(etype, "assistant" | "user") {
+            return;
+        }
+        let Some(msg) = entry.get("message").and_then(Value::as_object) else {
+            return;
+        };
+        if entry.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
+            || msg.get("model").and_then(Value::as_str) == Some("<synthetic>")
+        {
+            return;
+        }
+        let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+            return;
+        };
+        let ts = Self::ts_ms(at);
+        for raw in blocks {
+            let Some(block) = raw.as_object() else {
+                continue;
+            };
+            let btype = block.get("type").and_then(Value::as_str).unwrap_or("");
+            if etype == "assistant" && btype == "tool_use" {
+                let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                if id.is_empty() {
+                    continue;
+                }
+                let input = block.get("input").and_then(Value::as_object);
+                if matches!(name, "Agent" | "Task" | "Workflow") {
+                    let is_workflow = name == "Workflow";
+                    let bg = input
+                        .and_then(|m| m.get("run_in_background"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    self.open_tasks.insert(id.to_owned(), (is_workflow, ts, bg));
+                } else if name == "TaskStop"
+                    && let Some(target) = input
+                        .and_then(|m| m.get("task_id").or_else(|| m.get("shell_id")))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                {
+                    self.pending_stops.insert(id.to_owned(), target.to_owned());
+                }
+            } else if etype == "user" && btype == "tool_result" {
+                let tuid = block
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if tuid.is_empty() {
+                    continue;
+                }
+                let is_err = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                let tur = entry.get("toolUseResult").and_then(Value::as_object);
+                if let Some((_, _, bg)) = self.open_tasks.get_mut(tuid) {
+                    for k in ["agentId", "taskId"] {
+                        if let Some(tid) = tur
+                            .and_then(|r| r.get(k))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            self.task_id_to_key.insert(tid.to_owned(), tuid.to_owned());
+                        }
+                    }
+                    if tur.and_then(|r| r.get("isAsync")).and_then(Value::as_bool) == Some(true)
+                        || tur.and_then(|r| r.get("status")).and_then(Value::as_str)
+                            == Some("async_launched")
+                    {
+                        *bg = true;
+                    }
+                    if !*bg || is_err {
+                        self.close_task(tuid);
+                    }
+                }
+                if let Some(stop_tid) = self.pending_stops.remove(tuid)
+                    && !is_err
+                    && let Some(target) = self.task_id_to_key.get(&stop_tid).cloned()
+                {
+                    self.close_task(&target);
+                }
+            }
+        }
+    }
+
+    fn record_claude_usage(&mut self, id: &str, row: &RequestUsage) {
+        if self.turn_pending {
+            self.turn_pending = false;
+            self.turn_usage_by_id.clear();
+            self.turn_idless_tokens = 0;
+        }
+        if !id.is_empty() {
+            let entry = self.turn_usage_by_id.entry(id.to_owned()).or_insert((0, 0));
+            entry.0 = entry.0.max(row.input);
+            entry.1 = entry.1.max(row.output);
+        } else {
+            self.turn_idless_tokens = self
+                .turn_idless_tokens
+                .saturating_add(row.input.saturating_add(row.output));
+        }
+    }
+
+    fn accept_codex_turn_context(&mut self) {
+        self.turn_pending = true;
+    }
+
+    fn record_codex_usage(&mut self, id: &str, row: &RequestUsage) {
+        if self.turn_pending {
+            self.turn_pending = false;
+            self.turn_usage_by_id.clear();
+            self.turn_idless_tokens = 0;
+        }
+        if !id.is_empty() {
+            let entry = self.turn_usage_by_id.entry(id.to_owned()).or_insert((0, 0));
+            entry.0 = entry.0.max(row.input);
+            entry.1 = entry.1.max(row.output);
+        }
+    }
+
+    fn record_codex_last_usage(&mut self, row: &RequestUsage) {
+        let total = row.input.saturating_add(row.output);
+        if total > 0 {
+            self.codex_last_usage_tokens = total;
+        }
+    }
+
+    fn accept_codex_tool(&mut self, entry: &Map<String, Value>, at: &str) {
+        if entry.get("type").and_then(Value::as_str) != Some("response_item") {
+            return;
+        }
+        let Some(payload) = entry.get("payload").and_then(Value::as_object) else {
+            return;
+        };
+        let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
+        let cid = payload.get("call_id").and_then(Value::as_str).unwrap_or("");
+        if cid.is_empty() {
+            return;
+        }
+        if ptype == "function_call" {
+            let raw_name = payload.get("name").and_then(Value::as_str).unwrap_or("");
+            let short = raw_name.strip_prefix("functions.").unwrap_or(raw_name);
+            let ts = Self::ts_ms(at);
+            if short == "spawn_agent" {
+                self.open_tasks.insert(cid.to_owned(), (false, ts, true));
+            } else if short == "close_agent" {
+                let args = payload
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .or_else(|| payload.get("arguments").cloned());
+                if let Some(target) = args
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .and_then(|m| {
+                        m.get("id")
+                            .or_else(|| m.get("agent_id"))
+                            .or_else(|| m.get("thread_id"))
+                    })
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.pending_stops.insert(cid.to_owned(), target.to_owned());
+                }
+            }
+        } else if ptype == "function_call_output" {
+            let out_str = payload.get("output").and_then(Value::as_str).unwrap_or("");
+            let parsed_out = serde_json::from_str::<Value>(out_str).ok();
+            let failed = out_str.to_ascii_lowercase().contains("error")
+                && parsed_out
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .and_then(|o| o.get("agent_id").or_else(|| o.get("id")))
+                    .is_none();
+            if self.open_tasks.contains_key(cid) {
+                if failed {
+                    self.close_task(cid);
+                } else if let Some(aid) = parsed_out
+                    .as_ref()
+                    .and_then(Value::as_object)
+                    .and_then(|o| {
+                        o.get("agent_id")
+                            .or_else(|| o.get("id"))
+                            .or_else(|| o.get("thread_id"))
+                    })
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.task_id_to_key.insert(aid.to_owned(), cid.to_owned());
+                }
+            }
+            if let Some(stop_tid) = self.pending_stops.remove(cid)
+                && !failed
+                && let Some(target) = self.task_id_to_key.get(&stop_tid).cloned()
+            {
+                self.close_task(&target);
+            }
+        }
+    }
+
+    fn finish(self) -> (Option<u64>, Vec<i64>, Vec<i64>) {
+        let mut turn_total = self.turn_idless_tokens;
+        for (inp, out) in self.turn_usage_by_id.values() {
+            turn_total = turn_total.saturating_add(inp.saturating_add(*out));
+        }
+        if turn_total == 0 {
+            turn_total = self.codex_last_usage_tokens;
+        }
+        let mut open_agents = Vec::new();
+        let mut open_workflows = Vec::new();
+        for (is_workflow, ts, _) in self.open_tasks.into_values() {
+            if is_workflow {
+                open_workflows.push(ts);
+            } else {
+                open_agents.push(ts);
+            }
+        }
+        (
+            (turn_total > 0).then_some(turn_total),
+            open_agents,
+            open_workflows,
+        )
+    }
+}
+
 pub fn parse_events<I>(info: &SessionInfo, events: I, usage_only: bool) -> ParsedSession
 where
     I: IntoIterator<Item = Value>,
@@ -201,6 +580,7 @@ where
     let mut awaiting_codex_usage = false;
     let mut custom_title: Option<String> = None;
     let mut ai_title: Option<String> = None;
+    let mut tracker = TurnAndTaskTracker::default();
 
     for value in events {
         let Some(entry) = value.as_object() else {
@@ -251,6 +631,9 @@ where
             }
             if let Some(ref mut det) = details {
                 det.accept(entry);
+            }
+            if !usage_only {
+                tracker.accept_claude_event(entry, &at);
             }
             if etype == "system"
                 && entry.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
@@ -505,16 +888,19 @@ where
                     }
                 }
                 model = next_model;
-                if let Some(ref r) = row
-                    && r.input > 0
-                {
-                    result.used = Some(r.input);
-                    result.at = Some(at.clone());
-                    result.compacted = false;
-                    if !id.is_empty()
-                        && let Some(ref mut pr) = prompt
-                    {
-                        pr.mark(&at, Some(&id));
+                if let Some(ref r) = row {
+                    if !usage_only {
+                        tracker.record_claude_usage(&id, r);
+                    }
+                    if r.input > 0 {
+                        result.used = Some(r.input);
+                        result.at = Some(at.clone());
+                        result.compacted = false;
+                        if !id.is_empty()
+                            && let Some(ref mut pr) = prompt
+                        {
+                            pr.mark(&at, Some(&id));
+                        }
                     }
                 }
             }
@@ -545,6 +931,9 @@ where
             }
             if let Some(ref mut pr) = prompt {
                 pr.codex(entry, &at, active_turn);
+            }
+            if !usage_only && own_turn {
+                tracker.accept_codex_tool(entry, &at);
             }
 
             if etype == "session_meta" {
@@ -585,6 +974,9 @@ where
                     continue;
                 }
                 own_turn = true;
+                if !usage_only {
+                    tracker.accept_codex_turn_context();
+                }
                 let pm = display_limit(payload.get("model"), 160);
                 let next_model = if !pm.is_empty() { pm } else { model.clone() };
                 if !model.is_empty() && next_model != model {
@@ -701,6 +1093,9 @@ where
                 result.requests.push(row.clone());
 
                 let at_ge = result.at.as_deref().is_none_or(|prev| at.as_str() >= prev);
+                if own_turn && !usage_only && (row.input > 0 || row.output > 0) {
+                    tracker.record_codex_usage(&id, &row);
+                }
                 if own_turn
                     && (row.input > 0 || row.output > 0)
                     && at_ge
@@ -771,6 +1166,9 @@ where
                 let at_ge = result.at.as_deref().is_none_or(|prev| at.as_str() >= prev);
                 let eligible = own_turn && at_ge && (!awaiting_codex_usage || advanced);
                 if eligible && (last.input > 0 || last.output > 0) {
+                    if !usage_only {
+                        tracker.record_codex_last_usage(&last);
+                    }
                     result.used = Some(last.input.saturating_add(last.output));
                     result.at = Some(at.clone());
                     result.compacted = false;
@@ -896,6 +1294,17 @@ where
     result.activity = activity.map(|a| a.finish(true));
     result.timing = timing.map(TimingReader::finish);
     result.details = details.map(ClaudeDetailsReader::finish);
+    if !usage_only {
+        let (last_turn, open_agents, open_workflows) = tracker.finish();
+        if let Some(tokens) = last_turn {
+            result
+                .telemetry
+                .get_or_insert_with(SessionTelemetry::default)
+                .last_turn_tokens = Some(tokens);
+        }
+        result.open_agents = open_agents;
+        result.open_workflows = open_workflows;
+    }
     if !codex_limits_order.is_empty() {
         let mut all_limits = Vec::new();
         for qid in codex_limits_order {

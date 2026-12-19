@@ -66,6 +66,7 @@ pub fn run(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&target_bin, fs::Permissions::from_mode(0o755))?;
     }
+    strip_macos_binary(&target_bin)?;
     if cli_bin.exists() {
         let target_cli = macos_dir.join("context-lens");
         fs::copy(&cli_bin, &target_cli)?;
@@ -74,6 +75,7 @@ pub fn run(
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&target_cli, fs::Permissions::from_mode(0o755))?;
         }
+        strip_macos_binary(&target_cli)?;
     }
 
     let version = env!("CARGO_PKG_VERSION");
@@ -241,6 +243,9 @@ fn install_desktop(app: &Path) -> Result<PathBuf> {
         let backup = agent.with_extension(format!("plist.backup-{}", epoch_ms()));
         fs::copy(&agent, backup)?;
     }
+    if let Some(parent) = agent.parent() {
+        let _ = prune_launch_agent_backups(parent, 3);
+    }
     let exe = target.join("Contents/MacOS/ContextLens");
     let agent_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -269,4 +274,101 @@ fn install_desktop(app: &Path) -> Result<PathBuf> {
         );
     }
     Ok(target)
+}
+
+fn strip_macos_binary(path: &Path) -> Result<()> {
+    let before = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let out = Command::new("/usr/bin/strip")
+        .args(["-x"])
+        .arg(path)
+        .output()
+        .with_context(|| format!("failed to invoke /usr/bin/strip on {}", path.display()))?;
+    if !out.status.success() {
+        bail!(
+            "/usr/bin/strip -x {} failed: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let after = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    println!(
+        "stripped {} ({before} -> {after} bytes)",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("binary")
+    );
+    Ok(())
+}
+
+fn prune_launch_agent_backups(dir: &Path, keep: usize) -> Result<usize> {
+    let prefix = format!("{BUNDLE_ID}.plist.backup-");
+    let mut backups: Vec<(u128, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some(ts_raw) = name_str.strip_prefix(&prefix) {
+            let ts = ts_raw.parse::<u128>().unwrap_or(0);
+            backups.push((ts, entry.path()));
+        }
+    }
+    backups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut removed = 0usize;
+    for (_, path) in backups.into_iter().skip(keep) {
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prunes_oldest_launch_agent_backups_keeping_latest_three() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for ts in [100u128, 200, 300, 400, 500] {
+            fs::write(
+                tmp.path().join(format!("{BUNDLE_ID}.plist.backup-{ts}")),
+                b"plist",
+            )
+            .expect("write backup");
+        }
+        fs::write(tmp.path().join(format!("{BUNDLE_ID}.plist")), b"active").expect("write active");
+        fs::write(tmp.path().join("other.plist.backup-1"), b"other").expect("write other");
+
+        let removed = prune_launch_agent_backups(tmp.path(), 3).expect("prune");
+        assert_eq!(removed, 2);
+        assert!(tmp.path().join(format!("{BUNDLE_ID}.plist")).exists());
+        assert!(tmp.path().join("other.plist.backup-1").exists());
+        assert!(
+            !tmp.path()
+                .join(format!("{BUNDLE_ID}.plist.backup-100"))
+                .exists()
+        );
+        assert!(
+            !tmp.path()
+                .join(format!("{BUNDLE_ID}.plist.backup-200"))
+                .exists()
+        );
+        assert!(
+            tmp.path()
+                .join(format!("{BUNDLE_ID}.plist.backup-300"))
+                .exists()
+        );
+        assert!(
+            tmp.path()
+                .join(format!("{BUNDLE_ID}.plist.backup-400"))
+                .exists()
+        );
+        assert!(
+            tmp.path()
+                .join(format!("{BUNDLE_ID}.plist.backup-500"))
+                .exists()
+        );
+    }
 }

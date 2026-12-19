@@ -21,6 +21,8 @@ use crate::bridge::{
     set_root_dataset, storage_set,
 };
 use crate::components::Icon;
+use crate::components::diagnostics_pane::DiagnosticsPane;
+use crate::components::hud_config_pane::HudConfigPane;
 use crate::format::{count_u64, local_timezone};
 use crate::state::{
     AppState, CostPage, SettingsPage, UI_THEMES, chinese_font_family, chinese_font_label,
@@ -803,7 +805,7 @@ pub fn SettingsDialog() -> impl IntoView {
                     data-settings-page="display"
                     on:click=move |_| app.set_settings_tab(SettingsPage::Display)
                 >
-                    "界面主题"
+                    "主题"
                 </button>
                 <button
                     id="desktop-tab"
@@ -815,7 +817,7 @@ pub fn SettingsDialog() -> impl IntoView {
                     data-settings-page="desktop"
                     on:click=move |_| app.set_settings_tab(SettingsPage::Desktop)
                 >
-                    "桌面行为"
+                    "桌面"
                 </button>
                 <button
                     id="prices-tab"
@@ -827,7 +829,31 @@ pub fn SettingsDialog() -> impl IntoView {
                     data-settings-page="prices"
                     on:click=move |_| app.set_settings_tab(SettingsPage::Prices)
                 >
-                    "模型价格"
+                    "价格"
+                </button>
+                <button
+                    id="hud-tab"
+                    type="button"
+                    role="tab"
+                    aria-selected=move || if app.settings_page.get() == SettingsPage::Hud { "true" } else { "false" }
+                    tabindex=move || if app.settings_page.get() == SettingsPage::Hud { "0" } else { "-1" }
+                    aria-controls="hud-settings"
+                    data-settings-page="hud"
+                    on:click=move |_| app.set_settings_tab(SettingsPage::Hud)
+                >
+                    "HUD"
+                </button>
+                <button
+                    id="diagnostics-tab"
+                    type="button"
+                    role="tab"
+                    aria-selected=move || if app.settings_page.get() == SettingsPage::Diagnostics { "true" } else { "false" }
+                    tabindex=move || if app.settings_page.get() == SettingsPage::Diagnostics { "0" } else { "-1" }
+                    aria-controls="diagnostics-settings"
+                    data-settings-page="diagnostics"
+                    on:click=move |_| app.set_settings_tab(SettingsPage::Diagnostics)
+                >
+                    "诊断"
                 </button>
                 <button
                     id="updates-tab"
@@ -839,7 +865,7 @@ pub fn SettingsDialog() -> impl IntoView {
                     data-settings-page="updates"
                     on:click=move |_| app.set_settings_tab(SettingsPage::Updates)
                 >
-                    "关于更新"
+                    "更新"
                 </button>
             </div>
             <div node_ref=scroll_ref class="settings-scroll">
@@ -1089,6 +1115,9 @@ pub fn SettingsDialog() -> impl IntoView {
                         </button>
                     </section>
                 </section>
+
+                <HudConfigPane />
+                <DiagnosticsPane />
 
                 <section
                     id="updates-settings"

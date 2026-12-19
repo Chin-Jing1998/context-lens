@@ -212,6 +212,11 @@ fn ActivityCard(kind: ActivityKind) -> impl IntoView {
                         ("运行中", data.map(|d| d.running), "running"),
                     ]
                 };
+            if let Some(d) = data
+                && d.rejected > 0
+            {
+                items.push(("已拒绝", Some(d.rejected), "rejected"));
+            }
             if kind != ActivityKind::Skills
                 && let Some(d) = data
                 && d.unknown > 0
@@ -355,6 +360,7 @@ fn ActivityCard(kind: ActivityKind) -> impl IntoView {
                                         let has_detail = !detail.is_empty();
                                         let total_str = count_u64(Some(group.total));
                                         let failed = group.failed;
+                                        let rejected = group.rejected;
                                         let share_ratio = group.total as f64 / denom;
                                         let share_pct = format!("{}%", (share_ratio * 100.0).round() as i64);
                                         let track_style = format!("--share:{share_ratio}");
@@ -376,6 +382,13 @@ fn ActivityCard(kind: ActivityKind) -> impl IntoView {
                                                         view! {
                                                             <span class="activity-error">
                                                                 {format!("失败 {}", count_u64(Some(failed)))}
+                                                            </span>
+                                                        }
+                                                        .into_any()
+                                                    } else if rejected > 0 {
+                                                        view! {
+                                                            <span class="activity-rejected">
+                                                                {format!("已拒绝 {}", count_u64(Some(rejected)))}
                                                             </span>
                                                         }
                                                         .into_any()

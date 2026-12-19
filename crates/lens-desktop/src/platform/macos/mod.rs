@@ -1,6 +1,7 @@
 pub mod app;
 pub mod ax;
 pub mod draw;
+pub mod system;
 
 use crate::prefs::LaunchConfig;
 use anyhow::Result;

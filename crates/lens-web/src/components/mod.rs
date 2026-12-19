@@ -2,6 +2,8 @@ pub mod activity_panel;
 pub mod context_panel;
 pub mod cost_panel;
 pub mod detail_ledger;
+pub mod diagnostics_pane;
+pub mod hud_config_pane;
 pub mod runtime_panel;
 pub mod settings_dialog;
 pub mod toolbar;

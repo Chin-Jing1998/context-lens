@@ -29,15 +29,56 @@ use crate::usage::{
 use crate::workspace::read_workspace_git;
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
+use lens_hud_runtime::config_io::load_config_files;
+use lens_hud_runtime::paths::{current_env_map, logic_paths, resolve_claude_paths};
 use lens_types::{
     Accuracy, Budget, BudgetScope, Client, ContextView, HudSnapshot, LensConfig, Measurement,
     RequestUsage, SessionDetailsResponse, SessionSurface, SessionTelemetry, SnapshotSession,
-    SnapshotTotals, TokenKey, Totals, official_model_metadata,
+    SnapshotTotals, TimingStatus, TokenKey, Totals, UsageThresholds, VcsKind,
+    official_model_metadata,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+const STALE_OPEN_TASK_MS: i64 = 12 * 3600 * 1000;
+
+fn fast_git_branch(cwd: &str) -> Option<String> {
+    if cwd.is_empty() {
+        return None;
+    }
+    let mut cur = Path::new(cwd);
+    for _ in 0..16 {
+        if cur.join(".jj").is_dir() {
+            return None;
+        }
+        let dot_git = cur.join(".git");
+        if dot_git.is_dir() {
+            let head = fs::read_to_string(dot_git.join("HEAD")).ok()?;
+            return head
+                .trim()
+                .strip_prefix("ref: refs/heads/")
+                .map(str::to_owned);
+        }
+        if dot_git.is_file() {
+            let content = fs::read_to_string(&dot_git).ok()?;
+            let gitdir_raw = content.trim().strip_prefix("gitdir:")?.trim();
+            let gitdir = if Path::new(gitdir_raw).is_absolute() {
+                PathBuf::from(gitdir_raw)
+            } else {
+                cur.join(gitdir_raw)
+            };
+            let head = fs::read_to_string(gitdir.join("HEAD")).ok()?;
+            return head
+                .trim()
+                .strip_prefix("ref: refs/heads/")
+                .map(str::to_owned);
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
 
 fn compute_totals(parsed: &ParsedSession, requests: &[RequestUsage]) -> Totals {
     let mut sum = sum_requests(requests, parsed.complete);
@@ -398,6 +439,7 @@ impl SessionCollector {
         let mut agent_totals = sum_requests(&[], true);
         let mut agent_count = 0u64;
         let mut agent_activity: Vec<ActivityLog> = Vec::new();
+        let mut child_timings: Vec<crate::timing::TimingLog> = Vec::new();
 
         let all_files = self.list(false).to_vec();
         let mut descendants: HashSet<String> = HashSet::from([file.info.id.clone()]);
@@ -419,6 +461,9 @@ impl SessionCollector {
                     Ok(parsed) => {
                         if let Some(ref act) = parsed.activity {
                             agent_activity.push(act.clone());
+                        }
+                        if let Some(ref tim) = parsed.timing {
+                            child_timings.push(tim.clone());
                         }
                         let own: Vec<RequestUsage> = parsed
                             .requests
@@ -706,6 +751,17 @@ impl SessionCollector {
             .and_then(Value::as_f64)
             .filter(|&v| v.is_finite() && v >= 0.0);
 
+        let git = if options.git {
+            read_workspace_git(&main.info.cwd)
+        } else {
+            None
+        };
+
+        let hud_env = current_env_map();
+        let claude_paths = resolve_claude_paths(&hud_env);
+        let lp = logic_paths(&claude_paths, Some(&main.info.cwd), None);
+        let hud_cfg = load_config_files(&lp).config;
+
         let mut telemetry = main.telemetry.clone().unwrap_or_default();
         if let Some(lt) = live.as_ref().and_then(|l| l.telemetry.as_ref()) {
             merge_telemetry(&mut telemetry, lt);
@@ -717,13 +773,59 @@ impl SessionCollector {
         {
             telemetry.effort = Some(main_eff.to_owned());
         }
-        let telemetry_opt = (telemetry != SessionTelemetry::default()).then_some(telemetry);
 
-        let git = if options.git {
-            read_workspace_git(&main.info.cwd)
-        } else {
-            None
-        };
+        let open_agents_transcript = main
+            .open_agents
+            .iter()
+            .filter(|&&ts| ts == 0 || now.saturating_sub(ts) <= STALE_OPEN_TASK_MS)
+            .count() as u64;
+        let running_child_sessions = child_timings
+            .iter()
+            .filter(|t| {
+                let st = session_timing(t, now);
+                st.status == TimingStatus::Running
+                    && t.last_activity_at
+                        .is_none_or(|last| now.saturating_sub(last) <= STALE_OPEN_TASK_MS)
+            })
+            .count() as u64;
+        let running_agents = open_agents_transcript.max(running_child_sessions);
+        if running_agents > 0 {
+            telemetry.running_agents = Some(running_agents);
+        }
+        let running_workflows = main
+            .open_workflows
+            .iter()
+            .filter(|&&ts| ts == 0 || now.saturating_sub(ts) <= STALE_OPEN_TASK_MS)
+            .count() as u64;
+        if running_workflows > 0 {
+            telemetry.running_workflows = Some(running_workflows);
+        }
+
+        if !hud_cfg.git_status.protected_branches.is_empty() {
+            let branch = match git.as_ref() {
+                Some(g) if g.vcs == Some(VcsKind::Jj) => None,
+                Some(g) => Some(g.branch.clone()),
+                None => fast_git_branch(&main.info.cwd).or_else(|| {
+                    main.details
+                        .as_ref()
+                        .and_then(|d| d.metadata.git_branch.as_ref())
+                        .map(|m| m.value.clone())
+                }),
+            };
+            if let Some(ref b) = branch
+                && hud_cfg.git_status.protected_branches.iter().any(|p| p == b)
+            {
+                telemetry.protected_branch = Some(true);
+            }
+        }
+
+        telemetry.usage_thresholds = Some(UsageThresholds {
+            caution: hud_cfg.display.usage_caution_threshold,
+            warning: hud_cfg.display.usage_warning_threshold,
+            critical: hud_cfg.display.usage_critical_threshold,
+        });
+
+        let telemetry_opt = (telemetry != SessionTelemetry::default()).then_some(telemetry);
 
         let mut session_model = main.info.model.clone();
         if file.info.client == Client::Claude
@@ -829,5 +931,20 @@ fn merge_telemetry(dst: &mut SessionTelemetry, src: &SessionTelemetry) {
     }
     if src.worktree.is_some() {
         dst.worktree = src.worktree.clone();
+    }
+    if src.last_turn_tokens.is_some() {
+        dst.last_turn_tokens = src.last_turn_tokens;
+    }
+    if src.running_agents.is_some() {
+        dst.running_agents = src.running_agents;
+    }
+    if src.running_workflows.is_some() {
+        dst.running_workflows = src.running_workflows;
+    }
+    if src.protected_branch.is_some() {
+        dst.protected_branch = src.protected_branch;
+    }
+    if src.usage_thresholds.is_some() {
+        dst.usage_thresholds = src.usage_thresholds;
     }
 }

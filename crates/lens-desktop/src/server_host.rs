@@ -81,6 +81,10 @@ impl DesktopBackend {
         })
     }
 
+    pub fn change_seq(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicU64>> {
+        self.server.as_ref().map(RunningServer::change_seq)
+    }
+
     pub fn shutdown(mut self) {
         if let Some(srv) = self.server.take() {
             self.rt.block_on(srv.shutdown());

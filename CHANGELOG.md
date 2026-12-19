@@ -4,6 +4,13 @@ All notable changes to Context Lens are documented in this file. Earlier Claude 
 
 ## [Unreleased]
 
+### 新增与改进
+
+- 桌面悬浮球与 Web 界面接入上游 HUD 能力：支持四段用量阈值（`usageCautionThreshold`、`usageWarningThreshold`、`usageCriticalThreshold`）、受保护分支告警（悬浮球红边指示与界面标签）、上一轮词元统计、运行中子代理与工作流计数，并在设置窗口新增终端 HUD 配置编辑器（`GET/POST /api/hud-config`，自动校验键值并拒绝经 HTTP 修改外部文件路径，支持撤销上次保存）与系统诊断面板（`GET /api/diagnostics`）。
+- 细化多客户端活动状态与遥测对齐：新增 `rejected`（已拒绝）活动状态以区分用户拒绝授权与真实执行失败，覆盖 Claude Code、Codex 与 Antigravity，并在三类原生客户端间对齐上一轮词元及运行中子代理和工作流统计。
+- 强化桌面端运行机制与交互：新增基于 `flock` 与 `NSDistributedNotificationCenter` 的单实例互斥锁与二次启动唤醒、基于 macOS 原生 `FSEventStream` 文件监听的 `GET /api/events` SSE 事件驱动刷新、`Option+Shift+L` 全局快捷键（Carbon `RegisterEventHotKey`）及 macOS 菜单栏实时读数（支持在仅图标、上下文、费用、上下文与费用间切换）。
+- 修复 macOS 发布剥离链路与启动项维护：关闭 Cargo 发布阶段对损坏 `rust-objcopy` 的调用，改为在签名打包前通过 `/usr/bin/strip -x` 剥离 `ContextLens` 与 `context-lens` 符号，安装 LaunchAgent 时自动清理历史备份仅保留最新 3 份。
+
 ### 上游同步
 
 - 合入 Claude HUD `v0.15.4` 至 `v0.23.0`（`34bd955`）并完成纯 Rust 移植：新增 `gitStatus.protectedBranches` 受保护分支告警、`display.showLastTurnTokens` 上一轮词元统计、`display.showAgentCount` 与 `display.showWorkflowCount` 运行中子代理和工作流计数、`display.promptCacheFormat` 相对过期时间显示、`display.usageCautionThreshold` / `usageWarningThreshold` / `usageCriticalThreshold` 与 `colors.usageCaution` 用量阈值分层、巴西葡萄牙语（`pt-BR`）界面文本、`compactions` 排序定位，以及紧凑行分段排序、运行中 `Bash` 命令截断、分叉会话 `task-notification` 完结识别、拒绝授权的 MCP 调用错误状态隔离、多用量窗口 `5h` 标签、`contextValue: "both"` 跨压缩窗口分母保护与 `⏱` 单空格排版修复。

@@ -430,7 +430,15 @@ impl ClaudeDetailsReader {
                     } else {
                         Map::new()
                     };
-                    self.handle_result(&tuid, block, &tur, at.clone());
+                    let rejected_hint = entry
+                        .get("toolUseResult")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| {
+                            s.eq_ignore_ascii_case("User rejected tool use")
+                                || s.to_ascii_lowercase().contains("user rejected")
+                                || s.to_ascii_lowercase().contains("user declined")
+                        });
+                    self.handle_result(&tuid, block, &tur, rejected_hint, at.clone());
                 }
             }
         }
@@ -500,24 +508,38 @@ impl ClaudeDetailsReader {
         id: &str,
         block: &Map<String, Value>,
         result: &Map<String, Value>,
+        rejected_hint: bool,
         at: Option<String>,
     ) {
         if !self.results.insert(id.to_owned()) {
             return;
         }
-        let failed = block.get("is_error").and_then(Value::as_bool) == Some(true)
-            || result.get("success").and_then(Value::as_bool) == Some(false)
-            || result.get("status").and_then(Value::as_str) == Some("failed")
-            || result.get("interrupted").and_then(Value::as_bool) == Some(true);
+        let block_rejected = block
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                let low = s.to_ascii_lowercase();
+                low.contains("user rejected tool use")
+                    || low.contains("the user doesn't want to proceed with this tool use")
+                    || low.contains("user declined")
+            });
+        let rejected = rejected_hint || block_rejected;
+        let failed = !rejected
+            && (block.get("is_error").and_then(Value::as_bool) == Some(true)
+                || result.get("success").and_then(Value::as_bool) == Some(false)
+                || result.get("status").and_then(Value::as_str) == Some("failed")
+                || result.get("interrupted").and_then(Value::as_bool) == Some(true));
 
         if let Some(file) = self.files.get_mut(id) {
-            file.status = if failed {
+            file.status = if rejected {
+                ActivityStatus::Rejected
+            } else if failed {
                 ActivityStatus::Failed
             } else {
                 ActivityStatus::Succeeded
             };
             file.ended_at = at.clone();
-            if !failed && file.action != FileAction::Read {
+            if !failed && !rejected && file.action != FileAction::Read {
                 let (add, rem) = patch_counts(result.get("structuredPatch"));
                 file.added_lines = add;
                 file.removed_lines = rem;
@@ -553,7 +575,9 @@ impl ClaudeDetailsReader {
             {
                 agent.background = true;
             }
-            agent.status = if failed {
+            agent.status = if rejected {
+                ActivityStatus::Rejected
+            } else if failed {
                 ActivityStatus::Failed
             } else if agent.background {
                 ActivityStatus::Running
@@ -568,7 +592,7 @@ impl ClaudeDetailsReader {
         let Some((name, input)) = self.task_inputs.get(id).cloned() else {
             return;
         };
-        if failed {
+        if failed || rejected {
             return;
         }
         match name.as_str() {

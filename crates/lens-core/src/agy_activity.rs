@@ -185,9 +185,20 @@ fn transcript_status(s: &str) -> Option<ActivityStatus> {
     match s {
         "RUNNING" => Some(ActivityStatus::Running),
         "DONE" => Some(ActivityStatus::Succeeded),
+        "REJECTED" | "DECLINED" => Some(ActivityStatus::Rejected),
         "INVALID" | "CANCELED" | "ERROR" | "INTERRUPTED" => Some(ActivityStatus::Failed),
         _ => None,
     }
+}
+
+fn is_agy_rejection_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("user rejected")
+        || lower.contains("rejected by user")
+        || lower.contains("user declined")
+        || lower.contains("declined by user")
+        || lower.contains("approval declined")
+        || lower.contains("execution declined")
 }
 
 fn result_payload<'a>(payload: &'a [u8], tool: &str) -> Option<&'a [u8]> {
@@ -331,6 +342,19 @@ pub fn read_agy_activities(
                 return Ok(());
             };
             let mut exit_code: Option<i32> = None;
+
+            if status == ActivityStatus::Failed
+                && let Ok((Some(data), _)) = get_payload.query_row([idx_raw], |r| {
+                    Ok((
+                        r.get::<_, Option<Vec<u8>>>(0).ok().flatten(),
+                        r.get::<_, Option<i64>>(1).ok().flatten(),
+                    ))
+                })
+                && data.len() <= 65_536
+                && is_agy_rejection_text(&String::from_utf8_lossy(&data))
+            {
+                status = ActivityStatus::Rejected;
+            }
 
             if item.kind == ActivityKind::Commands && status == ActivityStatus::Succeeded {
                 let mut hit_limit = false;

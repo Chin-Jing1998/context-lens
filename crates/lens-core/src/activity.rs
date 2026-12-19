@@ -70,6 +70,53 @@ fn parse_obj(val: Option<&Value>) -> Map<String, Value> {
     v.as_object().cloned().unwrap_or_default()
 }
 
+fn is_user_rejection_text(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("user rejected tool use")
+        || low.contains("the user doesn't want to proceed with this tool use")
+        || low.contains("rejected by user")
+        || low.contains("user declined")
+        || low.contains("declined by user")
+        || low.contains("approval declined")
+        || low.contains("execution declined")
+}
+
+fn value_rejected(val: Option<&Value>, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    if let Some(s) = val.and_then(Value::as_str)
+        && is_user_rejection_text(s)
+    {
+        return true;
+    }
+    let obj = parse_obj(val);
+    if matches!(
+        obj.get("status").and_then(Value::as_str),
+        Some("declined" | "rejected" | "user_rejected")
+    ) {
+        return true;
+    }
+    if obj
+        .get("error")
+        .and_then(Value::as_str)
+        .is_some_and(is_user_rejection_text)
+    {
+        return true;
+    }
+    if obj.get("structuredContent").is_some()
+        && value_rejected(obj.get("structuredContent"), depth + 1)
+    {
+        return true;
+    }
+    if let Some(arr) = obj.get("content").and_then(Value::as_array) {
+        return arr
+            .iter()
+            .any(|block| value_rejected(block.as_object().and_then(|b| b.get("text")), depth + 1));
+    }
+    false
+}
+
 fn value_failed(val: Option<&Value>, depth: usize) -> bool {
     if depth > 4 {
         return false;
@@ -583,7 +630,7 @@ impl ActivityReader {
         }
     }
 
-    fn handle_result(&mut self, id: &str, value: Option<&Value>) {
+    fn handle_result(&mut self, id: &str, value: Option<&Value>, rejected_hint: bool) {
         let target = self
             .continuations
             .get(id)
@@ -613,6 +660,12 @@ impl ActivityReader {
                 .collect::<Vec<_>>()
                 .join("\n"),
         };
+        let rejected = rejected_hint
+            || value_rejected(value, 0)
+            || is_user_rejection_text(&output)
+            || blocks
+                .iter()
+                .any(|b| value_rejected(b.as_object().and_then(|o| o.get("text")), 0));
         let exit = v
             .get("exit_code")
             .and_then(Value::as_i64)
@@ -640,6 +693,14 @@ impl ActivityReader {
 
         let kind = self.calls.get(&key).map(|c| c.kind);
         if kind == Some(ActivityKind::Commands) {
+            if rejected {
+                if let Some(call) = self.calls.get_mut(&key) {
+                    call.status = ActivityStatus::Rejected;
+                    call.duration_ms = None;
+                }
+                self.finish_reads(&target, &key);
+                return;
+            }
             if let Some(pid) = proc_id
                 && exit.is_none()
             {
@@ -672,7 +733,9 @@ impl ActivityReader {
                 .any(|b| value_failed(b.as_object().and_then(|o| o.get("text")), 0));
             let failed_flag = value_failed(value, 0) || block_fail;
             if let Some(call) = self.calls.get_mut(&key) {
-                call.status = if failed_flag {
+                call.status = if rejected {
+                    ActivityStatus::Rejected
+                } else if failed_flag {
                     ActivityStatus::Failed
                 } else {
                     ActivityStatus::Succeeded
@@ -795,7 +858,9 @@ impl ActivityReader {
                         Some(other) => vec![json!({ "text": other })],
                         None => Vec::new(),
                     };
-                    let tur = entry.get("toolUseResult").and_then(Value::as_object);
+                    let tur_val = entry.get("toolUseResult");
+                    let tur = tur_val.and_then(Value::as_object);
+                    let rejected_hint = value_rejected(tur_val, 0);
                     let exit_code = tur
                         .and_then(|r| r.get("exitCode").or_else(|| r.get("exit_code")))
                         .and_then(Value::as_i64);
@@ -807,18 +872,19 @@ impl ActivityReader {
                     if let Some(ec) = exit_code {
                         wrapped.insert("exit_code".to_owned(), json!(ec));
                     }
-                    self.handle_result(&tuid, Some(&Value::Object(wrapped)));
+                    self.handle_result(&tuid, Some(&Value::Object(wrapped)), rejected_hint);
                     let key = self.key(&tuid);
                     if let Some(call) = self.calls.get_mut(&key)
                         && call.kind == ActivityKind::Commands
                         && call.status == ActivityStatus::Unknown
                     {
-                        call.status =
-                            if block.get("is_error").and_then(Value::as_bool) == Some(true) {
-                                ActivityStatus::Failed
-                            } else {
-                                ActivityStatus::Succeeded
-                            };
+                        call.status = if rejected_hint {
+                            ActivityStatus::Rejected
+                        } else if block.get("is_error").and_then(Value::as_bool) == Some(true) {
+                            ActivityStatus::Failed
+                        } else {
+                            ActivityStatus::Succeeded
+                        };
                     }
                 }
             }
@@ -901,10 +967,10 @@ impl ActivityReader {
                         .and_then(Value::as_i64)
                         .map(|x| x as i32);
                     let istatus = item.get("status").and_then(Value::as_str).unwrap_or("");
-                    let status = if matches!(
-                        istatus,
-                        "failed" | "declined" | "cancelled" | "canceled" | "interrupted"
-                    ) || exit_code.is_some_and(|c| c != 0)
+                    let status = if matches!(istatus, "declined" | "rejected" | "user_rejected") {
+                        ActivityStatus::Rejected
+                    } else if matches!(istatus, "failed" | "cancelled" | "canceled" | "interrupted")
+                        || exit_code.is_some_and(|c| c != 0)
                     {
                         ActivityStatus::Failed
                     } else if exit_code == Some(0) {
@@ -940,17 +1006,21 @@ impl ActivityReader {
                     let has_err = item
                         .get("error")
                         .is_some_and(|v| !v.is_null() && v != &Value::Bool(false));
-                    let status =
-                        if matches!(istatus, "failed" | "cancelled" | "canceled" | "interrupted")
-                            || value_failed(item.get("result"), 0)
-                            || has_err
-                        {
-                            ActivityStatus::Failed
-                        } else if istatus == "completed" {
-                            ActivityStatus::Succeeded
-                        } else {
-                            ActivityStatus::Running
-                        };
+                    let is_rejected = matches!(istatus, "declined" | "rejected" | "user_rejected")
+                        || value_rejected(item.get("result"), 0)
+                        || value_rejected(item.get("error"), 0);
+                    let status = if is_rejected {
+                        ActivityStatus::Rejected
+                    } else if matches!(istatus, "failed" | "cancelled" | "canceled" | "interrupted")
+                        || value_failed(item.get("result"), 0)
+                        || has_err
+                    {
+                        ActivityStatus::Failed
+                    } else if istatus == "completed" {
+                        ActivityStatus::Succeeded
+                    } else {
+                        ActivityStatus::Running
+                    };
                     let dur = duration_ms(item.get("duration"));
                     if let Some(call) = self.calls.get_mut(&key) {
                         call.status = status;
@@ -986,7 +1056,7 @@ impl ActivityReader {
             }
             "function_call_output" | "custom_tool_call_output" => {
                 let cid = clean(payload.get("call_id"), 240);
-                self.handle_result(&cid, payload.get("output"));
+                self.handle_result(&cid, payload.get("output"), false);
             }
             _ => {}
         }
@@ -1008,6 +1078,7 @@ impl ActivityReader {
 fn compute_counts(calls: &[&ActivityCall]) -> ActivityCounts {
     let mut succeeded = 0u64;
     let mut failed = 0u64;
+    let mut rejected = 0u64;
     let mut running = 0u64;
     let mut unknown = 0u64;
     let mut measured = 0usize;
@@ -1017,6 +1088,7 @@ fn compute_counts(calls: &[&ActivityCall]) -> ActivityCounts {
         match c.status {
             ActivityStatus::Succeeded => succeeded += 1,
             ActivityStatus::Failed => failed += 1,
+            ActivityStatus::Rejected => rejected += 1,
             ActivityStatus::Running => running += 1,
             ActivityStatus::Unknown => unknown += 1,
         }
@@ -1037,6 +1109,7 @@ fn compute_counts(calls: &[&ActivityCall]) -> ActivityCounts {
         total: calls.len() as u64,
         succeeded,
         failed,
+        rejected,
         running,
         unknown,
         duration_ms,
@@ -1109,6 +1182,7 @@ pub fn summarize_activity(main: &ActivityLog, agents: &[ActivityLog]) -> Session
                     total: gc.total,
                     succeeded: gc.succeeded,
                     failed: gc.failed,
+                    rejected: gc.rejected,
                     running: gc.running,
                     unknown: gc.unknown,
                     duration_ms: gc.duration_ms,
@@ -1129,6 +1203,7 @@ pub fn summarize_activity(main: &ActivityLog, agents: &[ActivityLog]) -> Session
             total: cnt.total,
             succeeded: cnt.succeeded,
             failed: cnt.failed,
+            rejected: cnt.rejected,
             running: cnt.running,
             unknown: cnt.unknown,
             duration_ms: cnt.duration_ms,

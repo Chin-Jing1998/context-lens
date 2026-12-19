@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_menu_bar_metric() -> String {
+    "context".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPrefs {
@@ -14,6 +22,10 @@ pub struct DesktopPrefs {
     pub theme: String,
     pub reduce_motion: bool,
     pub position_locked: bool,
+    #[serde(default = "default_menu_bar_metric")]
+    pub menu_bar_metric: String,
+    #[serde(default = "default_true")]
+    pub global_hotkey_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position_x: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -29,6 +41,8 @@ impl Default for DesktopPrefs {
             theme: "auto".to_owned(),
             reduce_motion: false,
             position_locked: false,
+            menu_bar_metric: default_menu_bar_metric(),
+            global_hotkey_enabled: true,
             position_x: None,
             position_y: None,
         }
@@ -72,6 +86,14 @@ impl DesktopPrefs {
             .and_then(|v| v.as_bool())
         {
             prefs.position_locked = pl;
+        }
+        if let Some(metric) = saved.get("menuBarMetric").and_then(|v| v.as_str())
+            && matches!(metric, "none" | "context" | "cost" | "both")
+        {
+            prefs.menu_bar_metric = metric.to_owned();
+        }
+        if let Some(hk) = saved.get("globalHotkeyEnabled").and_then(|v| v.as_bool()) {
+            prefs.global_hotkey_enabled = hk;
         }
         if let (Some(x), Some(y)) = (
             saved

@@ -16,12 +16,16 @@ use crate::platform::macos::draw::{
     CGContextRef, CGPathRelease, build_orbit_surface_mask, draw_ball_in_context,
     draw_orbit_in_context,
 };
+use crate::platform::macos::system::{
+    GlobalHotKey, SingleInstanceLock, post_activate_notification, register_activate_observer,
+    unregister_activate_observer,
+};
 use crate::prefs::{DesktopPrefs, LaunchConfig};
 use crate::server_host::DesktopBackend;
 use crate::visibility::DesktopState;
 use anyhow::{Result, bail};
 use block2::Block;
-use lens_types::{ActiveResult, HudSnapshot};
+use lens_types::{ActiveResult, HudSnapshot, UsageThresholds};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, Sel};
 use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -48,6 +52,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -91,6 +96,8 @@ struct BallRenderData {
     percent: Option<f64>,
     used_tokens: Option<f64>,
     window_estimated: bool,
+    thresholds: UsageThresholds,
+    protected_branch: bool,
     style: LensUIStyle,
     pressed_highlight: bool,
 }
@@ -124,6 +131,11 @@ struct AppController {
 
     ball_render: BallRenderData,
     orbit_render: OrbitRenderData,
+    last_readings: SurfaceReadings,
+    backend_change_seq: Option<Arc<AtomicU64>>,
+    last_seen_seq: u64,
+    last_seq_refresh_at: Instant,
+    hotkey: Option<GlobalHotKey>,
     island_heights: HashMap<LensIsland, f64>,
     hover_island: Option<LensIsland>,
     hover_since: Instant,
@@ -482,7 +494,10 @@ define_class!(
                     return;
                 }
                 c.ball_render.pressed_highlight = false;
-                if c.ball_render.percent.is_some_and(|p| p >= 85.0) {
+                if c.ball_render
+                    .percent
+                    .is_some_and(|p| p >= c.ball_render.thresholds.warning)
+                {
                     c.start_ball_pulse();
                 }
                 if c.dragged {
@@ -523,6 +538,8 @@ define_class!(
                     c.ball_render.percent,
                     c.ball_render.used_tokens,
                     c.ball_render.window_estimated,
+                    c.ball_render.thresholds,
+                    c.ball_render.protected_branch,
                     c.ball_render.style,
                     dark,
                     c.ball_render.pressed_highlight,
@@ -776,6 +793,27 @@ define_class!(
             }
         }
 
+        #[unsafe(method(chooseMenuBarMetric:))]
+        fn act_choose_menu_bar_metric(&self, sender: &NSMenuItem) {
+            let raw: Option<String> = sender
+                .representedObject()
+                .and_then(|o| o.downcast::<NSString>().ok())
+                .map(|s| s.to_string());
+            if let Some(metric) = raw {
+                with_ctrl(|c| c.set_menu_bar_metric(&metric));
+            }
+        }
+
+        #[unsafe(method(toggleGlobalHotkey:))]
+        fn act_toggle_global_hotkey(&self, _sender: Option<&AnyObject>) {
+            with_ctrl(|c| c.toggle_global_hotkey());
+        }
+
+        #[unsafe(method(activateFromExternal:))]
+        fn act_external_activate(&self, _note: Option<&NSNotification>) {
+            with_ctrl(|c| c.activate_from_external());
+        }
+
         #[unsafe(method(showSettings:))]
         fn act_show_settings(&self, _sender: Option<&AnyObject>) {
             with_ctrl(|c| c.show_settings());
@@ -955,6 +993,7 @@ impl AppController {
                     None,
                 );
             }
+            register_activate_observer(delegate.as_ref(), sel!(activateFromExternal:));
 
             // Main-thread 20ms run-loop timer drives 60fps snap animation, 80ms hover tracking,
             // incoming poll replies, and 2s periodic refresh.
@@ -969,6 +1008,7 @@ impl AppController {
             };
             self.tick_timer = Some(timer);
         }
+        self.sync_global_hotkey();
 
         // Load initial URL into WKWebView
         if let Some(ref web) = self.web {
@@ -1140,7 +1180,7 @@ impl AppController {
         detail_panel.setContentView(Some(&detail_container));
 
         // 4. Status Bar Item + Menus
-        let status = NSStatusBar::systemStatusBar().statusItemWithLength(-2.0); // NSSquareStatusItemLength = -2.0
+        let status = NSStatusBar::systemStatusBar().statusItemWithLength(-1.0); // NSVariableStatusItemLength = -1.0
         if let Some(btn) = status.button(mtm) {
             let sym = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                 &NSString::from_str("scope"),
@@ -1162,6 +1202,7 @@ impl AppController {
         self.web = Some(web);
         self.status = Some(status);
         self.ball_menu = Some(ball_menu);
+        self.sync_status_bar_title();
     }
 
     fn make_menu(&self) -> Retained<NSMenu> {
@@ -1249,6 +1290,52 @@ impl AppController {
         }
         theme_item.setSubmenu(Some(&themes_menu));
         menu.addItem(&theme_item);
+
+        let metric_item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("菜单栏读数"),
+                None,
+                &NSString::from_str(""),
+            )
+        };
+        let metric_menu = NSMenu::new(mtm);
+        metric_menu.setAutoenablesItems(false);
+        if let Some(ref delegate) = self.delegate {
+            unsafe {
+                let _: () = msg_send![&metric_menu, setDelegate: &**delegate];
+            }
+        }
+        for (id, label) in [
+            ("none", "仅图标"),
+            ("context", "上下文"),
+            ("cost", "费用"),
+            ("both", "上下文与费用"),
+        ] {
+            let choice = unsafe {
+                metric_menu.addItemWithTitle_action_keyEquivalent(
+                    &NSString::from_str(label),
+                    Some(sel!(chooseMenuBarMetric:)),
+                    &NSString::from_str(""),
+                )
+            };
+            if let Some(ref del) = self.delegate {
+                unsafe { choice.setTarget(Some(del.as_ref())) };
+            }
+            let rep = NSString::from_str(id);
+            unsafe { choice.setRepresentedObject(Some(rep.as_ref())) };
+        }
+        metric_item.setSubmenu(Some(&metric_menu));
+        menu.addItem(&metric_item);
+
+        add_item(
+            &menu,
+            "全局快捷键 (⌥⇧L)",
+            sel!(toggleGlobalHotkey:),
+            "",
+            Some("command"),
+        );
+
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add_item(
             &menu,
@@ -1315,6 +1402,18 @@ impl AppController {
                     .and_then(|o| o.downcast::<NSString>().ok())
                     .is_some_and(|s| s.to_string() == self.state.ui_style.theme.as_str());
                 item.setState(if is_selected { 1 } else { 0 });
+            } else if action == sel!(chooseMenuBarMetric:) {
+                let is_selected = item
+                    .representedObject()
+                    .and_then(|o| o.downcast::<NSString>().ok())
+                    .is_some_and(|s| s.to_string() == self.prefs.menu_bar_metric);
+                item.setState(if is_selected { 1 } else { 0 });
+            } else if action == sel!(toggleGlobalHotkey:) {
+                item.setState(if self.prefs.global_hotkey_enabled {
+                    1
+                } else {
+                    0
+                });
             }
         }
     }
@@ -1381,7 +1480,11 @@ impl AppController {
         self.ball_render.style = self.state.ui_style;
         self.orbit_render.style = self.state.ui_style;
         self.stop_ball_pulse();
-        if self.ball_render.percent.is_some_and(|p| p >= 85.0) {
+        if self
+            .ball_render
+            .percent
+            .is_some_and(|p| p >= self.ball_render.thresholds.warning)
+        {
             self.start_ball_pulse();
         }
         if let Some(ref bv) = self.ball_view {
@@ -1682,6 +1785,89 @@ impl AppController {
         let _ = self.prefs.save_to(&self.prefs_path);
     }
 
+    fn set_menu_bar_metric(&mut self, metric: &str) {
+        if !matches!(metric, "none" | "context" | "cost" | "both") {
+            return;
+        }
+        self.prefs.menu_bar_metric = metric.to_owned();
+        let _ = self.prefs.save_to(&self.prefs_path);
+        self.sync_status_bar_title();
+    }
+
+    fn sync_status_bar_title(&self) {
+        if let Some(ref st) = self.status
+            && let Some(btn) = st.button(self.mtm)
+        {
+            let title = self
+                .last_readings
+                .menu_bar_title(&self.prefs.menu_bar_metric);
+            btn.setTitle(&NSString::from_str(&title));
+            let ctx = self
+                .last_readings
+                .islands
+                .get(&LensIsland::Context)
+                .map(String::as_str)
+                .unwrap_or("—");
+            let label = if ctx == "—" {
+                format!("Context Lens · {} 未知", self.last_readings.client_label)
+            } else if self.last_readings.protected_branch {
+                format!(
+                    "Context Lens · {} {ctx} · 受保护分支",
+                    self.last_readings.client_label
+                )
+            } else {
+                format!("Context Lens · {} {ctx}", self.last_readings.client_label)
+            };
+            btn.setToolTip(Some(&NSString::from_str(&label)));
+        }
+    }
+
+    fn sync_global_hotkey(&mut self) {
+        if self.prefs.global_hotkey_enabled {
+            if self.hotkey.is_none() {
+                self.hotkey = GlobalHotKey::register(|| {
+                    with_ctrl(|c| c.handle_global_hotkey());
+                });
+            }
+        } else {
+            self.hotkey = None;
+        }
+    }
+
+    fn toggle_global_hotkey(&mut self) {
+        self.prefs.global_hotkey_enabled = !self.prefs.global_hotkey_enabled;
+        let _ = self.prefs.save_to(&self.prefs_path);
+        self.sync_global_hotkey();
+    }
+
+    fn handle_global_hotkey(&mut self) {
+        self.trace_event("global-hotkey");
+        if self.state.positioning {
+            return;
+        }
+        if !self.state.visibility.ball {
+            self.state.visibility.restore();
+            self.apply_visibility();
+            self.show_panel();
+        } else if self.state.orbit_open || self.state.visibility.panel {
+            self.close_orbit(true, "hotkey", false);
+        } else {
+            self.show_panel();
+        }
+    }
+
+    fn activate_from_external(&mut self) {
+        self.trace_event("external-activate");
+        if self.state.positioning {
+            return;
+        }
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+        self.state.visibility.restore();
+        self.apply_visibility();
+        self.show_panel();
+    }
+
     fn show_settings(&mut self) {
         if self.state.positioning {
             return;
@@ -1753,7 +1939,11 @@ impl AppController {
 
     fn accessibility_changed(&mut self) {
         self.stop_ball_pulse();
-        if self.ball_render.percent.is_some_and(|p| p >= 85.0) {
+        if self
+            .ball_render
+            .percent
+            .is_some_and(|p| p >= self.ball_render.thresholds.warning)
+        {
             self.start_ball_pulse();
         }
         self.send_environment();
@@ -1945,9 +2135,12 @@ impl AppController {
     }
 
     fn apply_readings(&mut self, readings: &SurfaceReadings) {
+        self.last_readings = readings.clone();
         self.ball_render.percent = readings.percent;
         self.ball_render.used_tokens = readings.used_tokens;
         self.ball_render.window_estimated = readings.window_estimated;
+        self.ball_render.thresholds = readings.usage_thresholds;
+        self.ball_render.protected_branch = readings.protected_branch;
         self.orbit_render.values = readings.islands.clone();
         if let Some(ref bv) = self.ball_view {
             let tip = format!("{}\n{}", readings.client_label, readings.help);
@@ -1957,22 +2150,11 @@ impl AppController {
         if let Some(ref ov) = self.orbit_view {
             ov.setNeedsDisplay(true);
         }
-        if let Some(ref st) = self.status
-            && let Some(btn) = st.button(self.mtm)
+        self.sync_status_bar_title();
+        if readings
+            .percent
+            .is_some_and(|p| p >= readings.usage_thresholds.warning)
         {
-            let ctx = readings
-                .islands
-                .get(&LensIsland::Context)
-                .map(String::as_str)
-                .unwrap_or("—");
-            let label = if ctx == "—" {
-                format!("Context Lens · {} 未知", readings.client_label)
-            } else {
-                format!("Context Lens · {} {ctx}", readings.client_label)
-            };
-            btn.setToolTip(Some(&NSString::from_str(&label)));
-        }
-        if readings.percent.is_some_and(|p| p >= 85.0) {
             self.start_ball_pulse();
         } else {
             self.stop_ball_pulse();
@@ -2232,8 +2414,29 @@ impl AppController {
             }
         }
 
-        // 4. Periodic 2s poll
-        if now.duration_since(self.last_poll_at) >= Duration::from_secs(2) {
+        // 4. Event-driven refresh from embedded server watcher + periodic fallback poll
+        let mut triggered_by_event = false;
+        if let Some(ref seq_atom) = self.backend_change_seq {
+            let cur_seq = seq_atom.load(Ordering::Relaxed);
+            if cur_seq != self.last_seen_seq
+                && now.duration_since(self.last_seq_refresh_at) >= Duration::from_millis(250)
+            {
+                self.last_seen_seq = cur_seq;
+                self.last_seq_refresh_at = now;
+                self.last_poll_at = now;
+                triggered_by_event = true;
+                self.request_active_poll(false);
+                if valid_session(&self.state.selection) {
+                    self.request_snapshot_poll();
+                }
+            }
+        }
+        let fallback_interval = if self.backend_change_seq.is_some() {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(2)
+        };
+        if !triggered_by_event && now.duration_since(self.last_poll_at) >= fallback_interval {
             self.last_poll_at = now;
             self.request_active_poll(false);
         }
@@ -2398,6 +2601,10 @@ impl AppController {
     }
 
     fn will_terminate(&mut self) {
+        self.hotkey = None;
+        if let Some(ref delegate) = self.delegate {
+            unregister_activate_observer(delegate.as_ref());
+        }
         if let Some(ref t) = self.tick_timer {
             t.invalidate();
         }
@@ -2483,11 +2690,26 @@ pub fn run_macos_app(launch: LaunchConfig, args: &[String]) -> Result<()> {
         .and_then(|i| args.get(i + 1))
         .map(PathBuf::from);
 
+    let lock_home = launch
+        .home
+        .clone()
+        .unwrap_or_else(lens_core::settings::lens_home);
+    let lock_path = lock_home.join("desktop.lock");
+    let Some(_instance_lock) = SingleInstanceLock::try_acquire(&lock_path)? else {
+        post_activate_notification();
+        return Ok(());
+    };
+
     let backend = Arc::new(DesktopBackend::start(
         launch.port,
         launch.home.clone(),
         None,
     )?);
+    let backend_change_seq = backend.change_seq();
+    let initial_seq = backend_change_seq
+        .as_ref()
+        .map(|a| a.load(Ordering::Relaxed))
+        .unwrap_or(0);
     let (poll_tx, poll_cmd_rx) = mpsc::channel();
     let (poll_reply_tx, poll_rx) = mpsc::channel();
     spawn_poll_worker(Arc::clone(&backend), poll_cmd_rx, poll_reply_tx);
@@ -2520,6 +2742,8 @@ pub fn run_macos_app(launch: LaunchConfig, args: &[String]) -> Result<()> {
             percent: None,
             used_tokens: None,
             window_estimated: false,
+            thresholds: UsageThresholds::default_bands(),
+            protected_branch: false,
             style: state.ui_style,
             pressed_highlight: false,
         },
@@ -2528,6 +2752,11 @@ pub fn run_macos_app(launch: LaunchConfig, args: &[String]) -> Result<()> {
             values: default_values,
             style: state.ui_style,
         },
+        last_readings: SurfaceReadings::default(),
+        backend_change_seq,
+        last_seen_seq: initial_seq,
+        last_seq_refresh_at: Instant::now(),
+        hotkey: None,
         state,
         backend_port: backend.port,
         origin: backend.origin.clone(),
@@ -2640,6 +2869,18 @@ pub fn self_test_macos_menu() -> Result<()> {
             "LensAppDelegate.togglePositionLock:",
         ),
         (sel!(chooseUITheme:), "LensAppDelegate.chooseUITheme:"),
+        (
+            sel!(chooseMenuBarMetric:),
+            "LensAppDelegate.chooseMenuBarMetric:",
+        ),
+        (
+            sel!(toggleGlobalHotkey:),
+            "LensAppDelegate.toggleGlobalHotkey:",
+        ),
+        (
+            sel!(activateFromExternal:),
+            "LensAppDelegate.activateFromExternal:",
+        ),
         (sel!(showSettings:), "LensAppDelegate.showSettings:"),
         (sel!(quitApp:), "LensAppDelegate.quitApp:"),
     ] {
@@ -2688,6 +2929,8 @@ pub fn self_test_macos_menu() -> Result<()> {
             percent: None,
             used_tokens: None,
             window_estimated: false,
+            thresholds: UsageThresholds::default_bands(),
+            protected_branch: false,
             style: state.ui_style,
             pressed_highlight: false,
         },
@@ -2696,6 +2939,11 @@ pub fn self_test_macos_menu() -> Result<()> {
             values: default_values,
             style: state.ui_style,
         },
+        last_readings: SurfaceReadings::default(),
+        backend_change_seq: None,
+        last_seen_seq: 0,
+        last_seq_refresh_at: Instant::now(),
+        hotkey: None,
         state,
         backend_port: 0,
         origin: String::new(),
@@ -2764,15 +3012,20 @@ pub fn self_test_macos_menu() -> Result<()> {
             let _: () = msg_send![&delegate, menuWillOpen: &*menu];
         }
         let items = menu.itemArray();
-        if items.count() != 9 {
-            bail!("expected 9 top-level menu items, got {}", items.count());
+        if items.count() != 11 {
+            bail!("expected 11 top-level menu items, got {}", items.count());
         }
         let themes_menu = items
             .objectAtIndex(4)
             .submenu()
             .ok_or_else(|| anyhow::anyhow!("theme submenu missing"))?;
+        let metric_menu = items
+            .objectAtIndex(5)
+            .submenu()
+            .ok_or_else(|| anyhow::anyhow!("menu bar metric submenu missing"))?;
         unsafe {
             let _: () = msg_send![&delegate, menuWillOpen: &*themes_menu];
+            let _: () = msg_send![&delegate, menuWillOpen: &*metric_menu];
         }
         let theme_items = themes_menu.itemArray();
         if theme_items.count() != LensUITheme::ALL.len() {
@@ -2785,6 +3038,15 @@ pub fn self_test_macos_menu() -> Result<()> {
         if theme_items.objectAtIndex(0).state() != 1 {
             bail!("active theme item must be checked after menuWillOpen:");
         }
+        if metric_menu.itemArray().count() != 4 {
+            bail!("expected 4 menu bar metric items");
+        }
+        if metric_menu.itemArray().objectAtIndex(1).state() != 1 {
+            bail!("default context menu bar metric item must be checked");
+        }
+        if items.objectAtIndex(6).state() != 1 {
+            bail!("default global hotkey item must be checked");
+        }
 
         // Dispatch real Objective-C menu item actions while menu is open.
         menu.performActionForItemAtIndex(3); // togglePositionLock:
@@ -2796,6 +3058,16 @@ pub fn self_test_macos_menu() -> Result<()> {
         let expected_theme = LensUITheme::ALL[1];
         if with_ctrl_ref(|c| c.state.ui_style.theme) != Some(expected_theme) {
             bail!("chooseUITheme: failed to switch theme during menu tracking");
+        }
+
+        metric_menu.performActionForItemAtIndex(3); // chooseMenuBarMetric: both
+        if with_ctrl_ref(|c| c.prefs.menu_bar_metric.clone()).as_deref() != Some("both") {
+            bail!("chooseMenuBarMetric: failed to switch metric during menu tracking");
+        }
+
+        menu.performActionForItemAtIndex(6); // toggleGlobalHotkey:
+        if with_ctrl_ref(|c| c.prefs.global_hotkey_enabled) != Some(false) {
+            bail!("toggleGlobalHotkey: failed to disable hotkey during menu tracking");
         }
 
         menu.performActionForItemAtIndex(0); // showPanel:

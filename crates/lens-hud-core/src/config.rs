@@ -1082,6 +1082,16 @@ pub fn config_key(key: &str) -> Option<ConfigKeyMeta> {
     config_keys().into_iter().find(|entry| entry.key == key)
 }
 
+pub fn config_key_allowed(key: &str) -> Vec<&'static str> {
+    let Some(entry) = config_key(key) else {
+        return Vec::new();
+    };
+    match rule_for(key, &entry.default) {
+        Some(RuleKind::OneOfStr(list)) => list.to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 fn same_json_value(a: &Value, b: &Value) -> bool {
     // Handle numeric equality between integer 70 and float 70.0 cleanly, matching JS.
     match (a, b) {

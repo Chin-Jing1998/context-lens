@@ -45,6 +45,9 @@ fn make_isolated_server_options(tmp: &TempDir) -> ServerOptions {
         }),
     }));
 
+    let claude_cfg = tmp.path().join("claude_cfg");
+    fs::create_dir_all(&claude_cfg).expect("claude cfg");
+
     ServerOptions {
         port: 0,
         orca_root: Some(tmp.path().join("no_orca")),
@@ -52,6 +55,8 @@ fn make_isolated_server_options(tmp: &TempDir) -> ServerOptions {
         pricing_refresh: false,
         cost_history: None,
         config_home: Some(home_dir),
+        claude_config_dir: Some(claude_cfg),
+        watch_files: true,
     }
 }
 
@@ -322,5 +327,160 @@ async fn server_routes_security_and_wasm_assets() {
         .expect("405");
     assert_eq!(ma.status(), 405);
 
+    srv.shutdown().await;
+}
+
+#[tokio::test]
+async fn server_hud_config_diagnostics_and_sse_events() {
+    let tmp = TempDir::new().expect("tempdir");
+    let srv = start_server(make_isolated_server_options(&tmp))
+        .await
+        .expect("start server");
+    let client = reqwest::Client::new();
+
+    // 1. GET /api/hud-config returns schema & defaults
+    let hud_get: Value = client
+        .get(format!("{}/api/hud-config", srv.url))
+        .send()
+        .await
+        .expect("hud get")
+        .json()
+        .await
+        .expect("hud json");
+    let keys = hud_get["keys"].as_array().expect("keys array");
+    assert!(
+        keys.len() >= 100,
+        "expected >=100 HUD config keys, got {}",
+        keys.len()
+    );
+    let ext_usage = keys
+        .iter()
+        .find(|k| k["key"] == "display.externalUsagePath")
+        .expect("externalUsagePath schema");
+    assert_eq!(ext_usage["readOnly"], true);
+
+    // 2. POST /api/hud-config refuses file-path keys & invalid values
+    let refuse_file_key = client
+        .post(format!("{}/api/hud-config", srv.url))
+        .header("Content-Type", "application/json")
+        .json(&json!({
+            "updates": { "display.externalUsagePath": "/tmp/evil.json" }
+        }))
+        .send()
+        .await
+        .expect("refuse file key");
+    assert_eq!(refuse_file_key.status(), 400);
+
+    let bad_enum = client
+        .post(format!("{}/api/hud-config", srv.url))
+        .header("Content-Type", "application/json")
+        .json(&json!({
+            "updates": { "language": "invalid-lang" }
+        }))
+        .send()
+        .await
+        .expect("bad enum");
+    assert_eq!(bad_enum.status(), 400);
+
+    // 3. Connect SSE before mutating HUD config
+    let mut sse_resp = client
+        .get(format!("{}/api/events", srv.url))
+        .send()
+        .await
+        .expect("sse connect");
+    assert_eq!(sse_resp.status(), 200);
+    let sse_ct = sse_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(sse_ct.contains("text/event-stream"), "got ct: {sse_ct}");
+
+    let first_chunk = tokio::time::timeout(std::time::Duration::from_secs(3), sse_resp.chunk())
+        .await
+        .expect("sse initial timeout")
+        .expect("sse initial read")
+        .expect("sse initial bytes");
+    let first_text = String::from_utf8_lossy(&first_chunk);
+    assert!(
+        first_text.contains("event: connected"),
+        "expected connected event, got: {first_text}"
+    );
+
+    // 4. Valid HUD config patch persists & pushes SSE change event
+    let seq_before = srv.change_seq().load(std::sync::atomic::Ordering::Relaxed);
+    let patch_resp = client
+        .post(format!("{}/api/hud-config", srv.url))
+        .header("Content-Type", "application/json")
+        .json(&json!({
+            "updates": {
+                "language": "zh",
+                "display.usageCautionThreshold": 55,
+                "gitStatus.protectedBranches": ["main", "prod"]
+            }
+        }))
+        .send()
+        .await
+        .expect("hud patch");
+    assert_eq!(patch_resp.status(), 200);
+    let patched: Value = patch_resp.json().await.expect("patched json");
+    assert_eq!(patched["config"]["language"], "zh");
+    assert_eq!(
+        patched["config"]["display"]["usageCautionThreshold"].as_f64(),
+        Some(55.0)
+    );
+    assert!(
+        srv.change_seq().load(std::sync::atomic::Ordering::Relaxed) > seq_before,
+        "change_seq should advance"
+    );
+
+    let mut saw_hud_change = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(Some(chunk))) =
+            tokio::time::timeout(std::time::Duration::from_millis(800), sse_resp.chunk()).await
+        {
+            let text = String::from_utf8_lossy(&chunk);
+            if text.contains("event: change") && text.contains("hud-config") {
+                saw_hud_change = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_hud_change, "expected SSE change event for hud-config");
+
+    // 5. Undo restores previous HUD config
+    let undo_resp = client
+        .post(format!("{}/api/hud-config", srv.url))
+        .header("Content-Type", "application/json")
+        .json(&json!({ "undo": true }))
+        .send()
+        .await
+        .expect("hud undo");
+    assert_eq!(undo_resp.status(), 200);
+    let undone: Value = undo_resp.json().await.expect("undone json");
+    assert_ne!(undone["config"]["language"], "zh");
+
+    // 6. Diagnostics endpoint reports structured service & HUD health
+    let diag: Value = client
+        .get(format!("{}/api/diagnostics", srv.url))
+        .send()
+        .await
+        .expect("diagnostics")
+        .json()
+        .await
+        .expect("diag json");
+    assert_eq!(diag["port"].as_u64(), Some(u64::from(srv.port)));
+    assert!(diag["items"].as_array().is_some_and(|a| a.len() >= 4));
+    assert!(
+        diag["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .any(|i| i["id"] == "service" && i["status"] == "ok")
+    );
+    assert!(diag["sseClients"].as_u64().unwrap_or(0) >= 1);
+
+    drop(sse_resp);
     srv.shutdown().await;
 }

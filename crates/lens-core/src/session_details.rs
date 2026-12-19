@@ -76,6 +76,7 @@ pub fn validate_detail_query(query: &DetailQuery) -> Result<ValidatedDetailQuery
             status.as_str(),
             "succeeded"
                 | "failed"
+                | "rejected"
                 | "running"
                 | "unknown"
                 | "pending"

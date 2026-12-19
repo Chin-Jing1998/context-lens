@@ -198,17 +198,28 @@ pub enum SettingsPage {
     Display,
     Desktop,
     Prices,
+    Hud,
+    Diagnostics,
     Updates,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 4] = [Self::Display, Self::Desktop, Self::Prices, Self::Updates];
+    pub const ALL: [Self; 6] = [
+        Self::Display,
+        Self::Desktop,
+        Self::Prices,
+        Self::Hud,
+        Self::Diagnostics,
+        Self::Updates,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Display => "display",
             Self::Desktop => "desktop",
             Self::Prices => "prices",
+            Self::Hud => "hud",
+            Self::Diagnostics => "diagnostics",
             Self::Updates => "updates",
         }
     }
@@ -218,6 +229,8 @@ impl SettingsPage {
             Self::Display => "display-settings",
             Self::Desktop => "desktop-settings",
             Self::Prices => "price-settings",
+            Self::Hud => "hud-settings",
+            Self::Diagnostics => "diagnostics-settings",
             Self::Updates => "updates-settings",
         }
     }
@@ -227,6 +240,8 @@ impl SettingsPage {
             Self::Display => "display-tab",
             Self::Desktop => "desktop-tab",
             Self::Prices => "prices-tab",
+            Self::Hud => "hud-tab",
+            Self::Diagnostics => "diagnostics-tab",
             Self::Updates => "updates-tab",
         }
     }
@@ -272,7 +287,10 @@ pub struct AppState {
     pub settings_page: RwSignal<SettingsPage>,
     pub settings_open: RwSignal<bool>,
     pub settings_load_prices_nonce: RwSignal<u64>,
+    pub settings_load_hud_nonce: RwSignal<u64>,
+    pub settings_load_diag_nonce: RwSignal<u64>,
     pub settings_load_updates_nonce: RwSignal<u64>,
+    pub sse_connected: RwSignal<bool>,
 
     pub reduce_motion: RwSignal<bool>,
     pub system_reduce_motion: RwSignal<bool>,
@@ -357,7 +375,10 @@ impl AppState {
             settings_page: RwSignal::new(SettingsPage::Display),
             settings_open: RwSignal::new(false),
             settings_load_prices_nonce: RwSignal::new(0),
+            settings_load_hud_nonce: RwSignal::new(0),
+            settings_load_diag_nonce: RwSignal::new(0),
             settings_load_updates_nonce: RwSignal::new(0),
+            sse_connected: RwSignal::new(false),
 
             reduce_motion: RwSignal::new(initial_reduce_motion),
             system_reduce_motion: RwSignal::new(false),
@@ -1029,6 +1050,12 @@ impl AppState {
 
         if page == SettingsPage::Prices && !self.price_dirty.get_untracked() {
             self.settings_load_prices_nonce.update(|v| *v += 1);
+        }
+        if page == SettingsPage::Hud {
+            self.settings_load_hud_nonce.update(|v| *v += 1);
+        }
+        if page == SettingsPage::Diagnostics {
+            self.settings_load_diag_nonce.update(|v| *v += 1);
         }
         if page == SettingsPage::Updates {
             self.settings_load_updates_nonce.update(|v| *v += 1);

@@ -12,7 +12,10 @@ description = "Local loopback HTTP server and embedded WASM static asset host fo
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
+futures-core = "0.3"
 lens-core = { path = "../lens-core" }
+lens-hud-core = { path = "../lens-hud-core" }
+lens-hud-runtime = { path = "../lens-hud-runtime" }
 lens-types = { path = "../lens-types" }
 regex.workspace = true
 rust-embed.workspace = true

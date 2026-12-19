@@ -57,4 +57,4 @@ unwrap_used = "deny"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+strip = false

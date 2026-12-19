@@ -22,6 +22,10 @@ pub async fn put_json<T: DeserializeOwned>(url: &str, body: &str) -> Result<T, S
     request_json(url, Some("PUT"), Some(body)).await
 }
 
+pub async fn post_json<T: DeserializeOwned>(url: &str, body: &str) -> Result<T, String> {
+    request_json(url, Some("POST"), Some(body)).await
+}
+
 async fn request_json<T: DeserializeOwned>(
     url: &str,
     method: Option<&str>,

@@ -1692,6 +1692,7 @@ dependencies = [
  "lens-core",
  "lens-server",
  "lens-types",
+ "libc",
  "muda",
  "objc2",
  "objc2-app-kit",
@@ -1754,7 +1755,10 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "futures-core",
  "lens-core",
+ "lens-hud-core",
+ "lens-hud-runtime",
  "lens-types",
  "regex",
  "reqwest",
@@ -4669,6 +4673,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "tempfile",
  "tiny-skia",
 ]
 

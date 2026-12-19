@@ -235,6 +235,7 @@ input[type="radio"] { accent-color: var(--accent) }
 :root[data-desktop="true"] .context-budget { max-width: 58%; text-align: right }
 :root[data-desktop="true"] .budget-total { margin: 0; line-height: 1.4 }
 :root[data-desktop="true"] .budget-total .caption { display: block; font-size: 11px }
+:root[data-desktop="true"] .state-caution .hero-number { color: #c79100 }
 :root[data-desktop="true"] .state-warning .hero-number { color: var(--warning) }
 :root[data-desktop="true"] .state-critical .hero-number { color: var(--danger) }
 :root[data-desktop="true"] .segmented { background: color-mix(in srgb, var(--subtle) 70%, transparent) }
@@ -347,8 +348,8 @@ input[type="radio"] { accent-color: var(--accent) }
 .settings-dialog .dialog-heading { margin: 0; padding-bottom: 14px; border-bottom: 1px solid var(--text) }
 :root[data-desktop="true"] .settings-dialog { width: 100%; max-width: 100%; height: 100%; max-height: 100%; margin: 0; inset: 0; border: 0; border-radius: 0; background: var(--surface); box-shadow: none }
 :root[data-desktop="true"] .settings-dialog::backdrop { background: transparent }
-.settings-dialog .settings-tabs { margin: 0; padding: 3px; border: 0; gap: 4px; border-radius: 8px; background: var(--subtle) }
-.settings-dialog .settings-tabs button { flex: 1; padding: 3px 5px; border: 0; border-radius: 5px; background: transparent; color: var(--secondary); font-size: 13px; min-height: 33px }
+.settings-dialog .settings-tabs { margin: 0; padding: 3px; border: 0; gap: 3px; border-radius: 8px; background: var(--subtle) }
+.settings-dialog .settings-tabs button { flex: 1; padding: 3px 4px; border: 0; border-radius: 5px; background: transparent; color: var(--secondary); font-size: 12px; min-height: 32px; white-space: nowrap }
 .settings-dialog .settings-tabs button[aria-selected="true"] { background: var(--surface); box-shadow: 0 1px 4px #0001; color: var(--text) }
 .settings-dialog .settings-scroll { min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
 .settings-dialog[data-page="prices"] .settings-scroll { overflow: clip; scrollbar-gutter: auto }
@@ -444,8 +445,11 @@ input[type="radio"] { accent-color: var(--accent) }
   :root[data-desktop="true"] .usage-panel .cache-line .badge { font-size: 11px }
 }
 
+.context-panel.state-caution { --surface-tint: color-mix(in oklch, var(--surface), #e6b80018 100%); background: var(--surface-tint) }
 .context-panel.state-warning { --surface-tint: color-mix(in oklch, var(--surface), #f5a62320 100%); background: var(--surface-tint) }
 .context-panel.state-critical { --surface-tint: color-mix(in oklch, var(--surface), #e5383520 100%); background: var(--surface-tint) }
+.section-heading-meta { display: inline-flex; align-items: center; gap: 8px; min-width: 0 }
+.protected-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px; font-size: 11px; line-height: 1.3; color: var(--danger); background: color-mix(in oklch, var(--danger), transparent 88%); border: 1px solid color-mix(in oklch, var(--danger), transparent 72%); flex-shrink: 0 }
 @media (min-width: 760px) {
   main { padding: 24px }
   #dashboard { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; gap: 16px }
@@ -489,6 +493,7 @@ input[type="radio"] { accent-color: var(--accent) }
 .activity-metrics dt { font-size: 11px; color: var(--secondary); white-space: nowrap }
 .activity-metrics dd { font-size: 22px; margin: 4px 0 0; line-height: 1.1; font-weight: inherit }
 .activity-metrics [data-state="failed"] dd { color: var(--danger) }
+.activity-metrics [data-state="rejected"] dd { color: var(--warning) }
 .activity-metrics [data-state="running"] dd { color: var(--accent) }
 .activity-tabs { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent !important; padding: 0; gap: 22px; min-height: 31px }
 .activity-tabs button { flex: 0 0 auto; background: transparent !important; padding: 2px 0 8px; border: 0; border-radius: 0; border-bottom: 2px solid transparent; color: var(--secondary); font-size: 12px; min-height: 30px }
@@ -504,6 +509,7 @@ input[type="radio"] { accent-color: var(--accent) }
 .activity-row-value > span + span, .activity-row-value > strong + span { font-size: 10px; color: var(--secondary) }
 .activity-row-track { position: absolute; bottom: 0; left: 0; width: calc(var(--share) * 100%); height: 2px; background: var(--accent); opacity: .4 }
 .activity-recent-row[data-state="failed"] .activity-row-value > span:first-child, .activity-error { color: var(--danger) !important }
+.activity-recent-row[data-state="rejected"] .activity-row-value > span:first-child, .activity-rejected { color: var(--warning) !important }
 .activity-recent-row[data-state="running"] .activity-row-value > span:first-child { color: var(--accent) }
 .activity-empty { display: grid; place-items: center; min-height: 145px; font-size: 13px; color: var(--secondary); text-align: center }
 .activity-footer { display: flex; justify-content: space-between; border-top: 1px solid var(--text); padding-top: 11px; font-size: 11px; color: var(--secondary) }
@@ -562,6 +568,7 @@ input[type="radio"] { accent-color: var(--accent) }
 .request-metrics dt { color: var(--secondary); flex: none }
 .request-metrics dd { margin: 0; text-align: right; overflow-wrap: anywhere }
 .detail-row[data-state="failed"] .detail-row-value > span { color: var(--danger) }
+.detail-row[data-state="rejected"] .detail-row-value > span { color: var(--warning) }
 .detail-row[data-state="running"] .detail-row-value > span { color: var(--accent) }
 .detail-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--text); padding-top: 10px; min-height: 32px; flex-shrink: 0 }
 .detail-pager button { min-height: 28px; padding: 3px 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); font-size: 12px }
@@ -639,3 +646,39 @@ input[type="radio"] { accent-color: var(--accent) }
 :root[data-island="runtime"] :is(.context-panel, .usage-panel, .cost-panel, #empty) { display: none }
 :root[data-desktop="true"][data-island="runtime"] main { overflow: clip }
 :root[data-desktop="true"][data-island="runtime"] body { overflow: hidden }
+.hud-config-toolbar { display: flex; align-items: center; gap: 8px; padding: 4px 0 12px }
+.hud-config-toolbar input[type="search"] { flex: 1; min-width: 0; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px }
+.hud-scope-toggle { display: inline-flex; padding: 2px; gap: 2px; border-radius: 6px; background: var(--subtle); flex-shrink: 0 }
+.hud-scope-toggle button { min-height: 28px; padding: 2px 9px; border: 0; border-radius: 4px; background: transparent; color: var(--secondary); font-size: 12px }
+.hud-scope-toggle button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px #0001 }
+.hud-config-list { display: flex; flex-direction: column; gap: 2px; max-height: 340px; overflow: auto; padding-right: 2px }
+.hud-config-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line) }
+.hud-config-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 }
+.hud-config-label { font-size: 13px; color: var(--text); overflow-wrap: anywhere }
+.hud-config-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.hud-key-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--secondary) }
+.hud-tag { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--subtle); color: var(--secondary) }
+.hud-config-control { flex-shrink: 0; display: flex; align-items: center }
+.hud-select, .hud-input { min-height: 28px; max-width: 150px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--text); font-size: 12px }
+.hud-config-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px }
+.hud-config-actions output { font-size: 12px; color: var(--secondary); min-width: 0 }
+.hud-config-actions output[data-state="failed"] { color: var(--danger) }
+.hud-action-buttons { display: flex; align-items: center; gap: 8px; flex-shrink: 0 }
+.hud-action-buttons button { min-height: 32px; padding: 4px 12px; font-size: 12px }
+.diag-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0 12px; border-bottom: 1px solid var(--line) }
+.diag-meta { display: flex; align-items: baseline; gap: 10px }
+.diag-toolbar button { min-height: 32px; padding: 4px 12px; font-size: 12px }
+.diag-error { margin: 10px 0 0; font-size: 12px; color: var(--danger) }
+.diag-list { margin: 0; padding: 4px 0 0; display: flex; flex-direction: column }
+.diag-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line) }
+.diag-row dt { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); flex-shrink: 0 }
+.diag-row dd { margin: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; text-align: right; font-size: 13px }
+.diag-detail { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--secondary); overflow-wrap: anywhere }
+.diag-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--secondary) }
+.diag-row[data-status="ok"] .diag-dot { background: #30b566 }
+.diag-row[data-status="warning"] .diag-dot { background: var(--warning) }
+.diag-row[data-status="error"] .diag-dot { background: var(--danger) }
+.diag-row[data-status="info"] .diag-dot { background: var(--accent) }
+.diag-issues { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line) }
+.diag-issues h3 { margin: 0 0 6px; font-size: 12px; font-weight: inherit; color: var(--secondary) }
+.diag-issues ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--warning) }

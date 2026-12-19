@@ -1198,3 +1198,222 @@ fn codex_shell_skill_reads_regression() {
     );
     assert_eq!(summary.skills.reads, 2);
 }
+
+#[test]
+fn rejected_activity_and_multi_client_turn_task_parity() {
+    use lens_types::{ActivityStatus, UsageThresholds};
+
+    // 1. UsageThresholds 4-band classification
+    let th = UsageThresholds {
+        caution: 50.0,
+        warning: 75.0,
+        critical: 90.0,
+    };
+    assert_eq!(th.band(20.0), "normal");
+    assert_eq!(th.band(50.0), "caution");
+    assert_eq!(th.band(75.0), "warning");
+    assert_eq!(th.band(90.0), "critical");
+
+    // 2. Claude: User rejected tool use != Failed, plus last_turn_tokens & open agents/workflows + TaskStop
+    let claude_info = SessionInfo {
+        id: "claude-parity-1".to_owned(),
+        client: Client::Claude,
+        cwd: "/tmp/work".to_owned(),
+        model: "claude-sonnet-4-6".to_owned(),
+        updated_at: "2026-12-19T03:00:00.000Z".to_owned(),
+        parent_id: None,
+        title: None,
+        surface: None,
+        model_name: None,
+    };
+    let claude_events = vec![
+        json!({
+            "type": "user",
+            "uuid": "u1",
+            "timestamp": "2026-12-19T03:00:01.000Z",
+            "message": { "role": "user", "content": "turn one" }
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "a1",
+            "timestamp": "2026-12-19T03:00:02.000Z",
+            "message": {
+                "id": "msg_1",
+                "model": "claude-sonnet-4-6",
+                "usage": { "input_tokens": 1000, "output_tokens": 200 },
+                "content": [
+                    { "type": "tool_use", "id": "tu_mcp_rej", "name": "mcp__demo__query", "input": {} },
+                    { "type": "tool_use", "id": "tu_mcp_fail", "name": "mcp__demo__query", "input": {} },
+                    { "type": "tool_use", "id": "tu_ag_1", "name": "Agent", "input": { "run_in_background": true } },
+                    { "type": "tool_use", "id": "tu_ag_2", "name": "Agent", "input": { "run_in_background": true } },
+                    { "type": "tool_use", "id": "tu_wf_1", "name": "Workflow", "input": { "run_in_background": true } }
+                ]
+            }
+        }),
+        json!({
+            "type": "user",
+            "uuid": "u_res_1",
+            "timestamp": "2026-12-19T03:00:03.000Z",
+            "toolUseResult": "User rejected tool use",
+            "message": {
+                "role": "user",
+                "content": [
+                    { "type": "tool_result", "tool_use_id": "tu_mcp_rej", "is_error": true, "content": "User rejected tool use" }
+                ]
+            }
+        }),
+        json!({
+            "type": "user",
+            "uuid": "u_res_2",
+            "timestamp": "2026-12-19T03:00:04.000Z",
+            "message": {
+                "role": "user",
+                "content": [
+                    { "type": "tool_result", "tool_use_id": "tu_mcp_fail", "is_error": true, "content": "connection timeout" }
+                ]
+            }
+        }),
+        json!({
+            "type": "user",
+            "uuid": "u_res_ag2",
+            "timestamp": "2026-12-19T03:00:05.000Z",
+            "toolUseResult": { "agentId": "ag_stop_me", "isAsync": true },
+            "message": {
+                "role": "user",
+                "content": [
+                    { "type": "tool_result", "tool_use_id": "tu_ag_2", "is_error": false, "content": "launched" }
+                ]
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "a2",
+            "timestamp": "2026-12-19T03:00:06.000Z",
+            "message": {
+                "id": "msg_2",
+                "model": "claude-sonnet-4-6",
+                "usage": { "input_tokens": 500, "output_tokens": 50 },
+                "content": [
+                    { "type": "tool_use", "id": "tu_stop", "name": "TaskStop", "input": { "task_id": "ag_stop_me" } }
+                ]
+            }
+        }),
+        json!({
+            "type": "user",
+            "uuid": "u_stop_res",
+            "timestamp": "2026-12-19T03:00:07.000Z",
+            "message": {
+                "role": "user",
+                "content": [
+                    { "type": "tool_result", "tool_use_id": "tu_stop", "is_error": false, "content": "stopped" }
+                ]
+            }
+        }),
+        json!({
+            "type": "user",
+            "uuid": "u2",
+            "timestamp": "2026-12-19T03:00:10.000Z",
+            "message": { "role": "user", "content": "turn two" }
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "a3",
+            "timestamp": "2026-12-19T03:00:11.000Z",
+            "message": {
+                "id": "msg_3",
+                "model": "claude-sonnet-4-6",
+                "usage": { "input_tokens": 300, "cache_read_input_tokens": 100, "output_tokens": 80 },
+                "content": [{ "type": "text", "text": "done" }]
+            }
+        }),
+    ];
+    let claude_parsed = parse_events(&claude_info, claude_events, false);
+    let claude_act = summarize_activity(claude_parsed.activity.as_ref().expect("act"), &[]);
+    assert_eq!(claude_act.mcp.total, 2);
+    assert_eq!(claude_act.mcp.rejected, 1);
+    assert_eq!(claude_act.mcp.failed, 1);
+    assert_eq!(
+        claude_parsed
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.last_turn_tokens),
+        Some(480),
+        "last turn tokens should reset on turn two and sum input+cache+output"
+    );
+    assert_eq!(
+        claude_parsed.open_agents.len(),
+        1,
+        "one agent stopped by TaskStop, one still open"
+    );
+    assert_eq!(claude_parsed.open_workflows.len(), 1);
+
+    // 3. Codex: declined command is Rejected, turn_context resets last_turn_tokens, spawn_agent tracked
+    let codex_info = SessionInfo {
+        id: "codex-parity-1".to_owned(),
+        client: Client::Codex,
+        cwd: "/tmp/work".to_owned(),
+        model: "gpt-5.4".to_owned(),
+        updated_at: "2026-12-19T03:05:00.000Z".to_owned(),
+        parent_id: None,
+        title: None,
+        surface: None,
+        model_name: None,
+    };
+    let codex_events = vec![
+        json!({
+            "type": "turn_context",
+            "timestamp": "2026-12-19T03:05:01.000Z",
+            "payload": { "thread_id": "codex-parity-1", "model": "gpt-5.4" }
+        }),
+        json!({
+            "type": "event_msg",
+            "timestamp": "2026-12-19T03:05:02.000Z",
+            "payload": {
+                "type": "item_completed",
+                "thread_id": "codex-parity-1",
+                "item": {
+                    "type": "CommandExecution",
+                    "id": "cmd_declined",
+                    "command": ["rm", "-rf", "/tmp/foo"],
+                    "status": "declined"
+                }
+            }
+        }),
+        json!({
+            "type": "response_item",
+            "timestamp": "2026-12-19T03:05:03.000Z",
+            "payload": {
+                "type": "function_call",
+                "call_id": "spawn_1",
+                "name": "spawn_agent",
+                "arguments": "{}"
+            }
+        }),
+        json!({
+            "type": "token_usage_record",
+            "timestamp": "2026-12-19T03:05:04.000Z",
+            "payload": {
+                "thread_id": "codex-parity-1",
+                "response_id": "resp_1",
+                "model": "gpt-5.4",
+                "usage": { "input_tokens": 900, "output_tokens": 120 }
+            }
+        }),
+    ];
+    let codex_parsed = parse_events(&codex_info, codex_events, false);
+    let codex_act = summarize_activity(codex_parsed.activity.as_ref().expect("act"), &[]);
+    assert_eq!(codex_act.commands.rejected, 1);
+    assert_eq!(codex_act.commands.failed, 0);
+    assert_eq!(
+        codex_act.commands.recent[0].status,
+        ActivityStatus::Rejected
+    );
+    assert_eq!(
+        codex_parsed
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.last_turn_tokens),
+        Some(1020)
+    );
+    assert_eq!(codex_parsed.open_agents.len(), 1);
+}

@@ -118,7 +118,8 @@ pub fn RuntimePanel() -> impl IntoView {
                 .as_ref()
                 .and_then(|t| t.added_dirs.as_ref())
                 .is_some_and(|dirs| !dirs.is_empty());
-            s.git.is_some() || launch_differs || has_worktree || has_added
+            let is_protected = s.telemetry.as_ref().and_then(|t| t.protected_branch) == Some(true);
+            s.git.is_some() || launch_differs || has_worktree || has_added || is_protected
         })
     });
 
@@ -297,7 +298,7 @@ pub fn RuntimePanel() -> impl IntoView {
             let tasks = insights.and_then(|i| i.tasks.as_ref());
             let agents = insights.and_then(|i| i.agents.as_ref());
 
-            let candidates: [(&'static str, Option<String>); 11] = [
+            let candidates: [(&'static str, Option<String>); 15] = [
                 ("推理强度", telemetry.and_then(|t| t.effort.clone())),
                 (
                     "输出速度",
@@ -305,6 +306,33 @@ pub fn RuntimePanel() -> impl IntoView {
                         .and_then(|t| t.output_speed)
                         .filter(|v| v.is_finite())
                         .map(|v| format!("{v:.1} tok/s")),
+                ),
+                (
+                    "上一轮词元",
+                    telemetry
+                        .and_then(|t| t.last_turn_tokens)
+                        .map(|n| count_u64(Some(n))),
+                ),
+                (
+                    "运行中子代理",
+                    telemetry
+                        .and_then(|t| t.running_agents)
+                        .filter(|&n| n > 0)
+                        .map(|n| count_u64(Some(n))),
+                ),
+                (
+                    "运行中工作流",
+                    telemetry
+                        .and_then(|t| t.running_workflows)
+                        .filter(|&n| n > 0)
+                        .map(|n| count_u64(Some(n))),
+                ),
+                (
+                    "分支保护",
+                    telemetry
+                        .and_then(|t| t.protected_branch)
+                        .filter(|&p| p)
+                        .map(|_| "受保护".to_owned()),
                 ),
                 ("顾问模型", telemetry.and_then(|t| t.advisor_model.clone())),
                 ("输出风格", telemetry.and_then(|t| t.output_style.clone())),
@@ -373,12 +401,19 @@ pub fn RuntimePanel() -> impl IntoView {
                 .filter(|d| !d.is_empty())
                 .map(|d| d.join("\n"));
 
-            let candidates: [(&'static str, Option<String>); 9] = [
+            let candidates: [(&'static str, Option<String>); 10] = [
                 ("工作目录", (!cwd.is_empty()).then(|| cwd.clone())),
                 ("启动目录", launch_dir),
                 ("附加目录", added_dirs),
                 ("工作树", telemetry.and_then(|t| t.worktree.clone())),
                 ("Git 分支", git.map(|g| g.branch.clone())),
+                (
+                    "分支保护",
+                    telemetry
+                        .and_then(|t| t.protected_branch)
+                        .filter(|&p| p)
+                        .map(|_| "受保护".to_owned()),
+                ),
                 (
                     "领先提交",
                     git.filter(|g| g.ahead > 0)

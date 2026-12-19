@@ -766,6 +766,7 @@ pub fn capture_claude_in(
         ),
         added_dirs: (!added_dirs.is_empty()).then_some(added_dirs),
         worktree: opt_label(worktree_raw, 160),
+        ..SessionTelemetry::default()
     };
 
     let live = LiveClaude {

@@ -1,5 +1,5 @@
 use crate::geometry::Point;
-use lens_types::{HudSnapshot, StartAccuracy, TimingStatus};
+use lens_types::{HudSnapshot, StartAccuracy, TimingStatus, UsageThresholds};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -708,6 +708,11 @@ pub struct SurfaceReadings {
     pub percent: Option<f64>,
     pub used_tokens: Option<f64>,
     pub window_estimated: bool,
+    pub protected_branch: bool,
+    pub usage_thresholds: UsageThresholds,
+    pub running_agents: u64,
+    pub running_workflows: u64,
+    pub last_turn_tokens: Option<u64>,
     pub client_label: String,
     pub help: String,
     pub islands: BTreeMap<LensIsland, String>,
@@ -730,10 +735,54 @@ impl SurfaceReadings {
             percent: None,
             used_tokens: None,
             window_estimated: false,
+            protected_branch: false,
+            usage_thresholds: UsageThresholds::default_bands(),
+            running_agents: 0,
+            running_workflows: 0,
+            last_turn_tokens: None,
             client_label: client_label.to_owned(),
             help: help.to_owned(),
             islands,
             runtime_tooltip: None,
+        }
+    }
+
+    pub fn menu_bar_title(&self, metric: &str) -> String {
+        let ctx_text = if self.percent.is_some() || self.used_tokens.is_some() {
+            ball_reading_text(self.percent, self.used_tokens, self.window_estimated)
+        } else {
+            String::new()
+        };
+        let cost_text = self
+            .islands
+            .get(&LensIsland::Cost)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty() && *s != "—" && *s != "未定价")
+            .unwrap_or("")
+            .to_owned();
+
+        let body = match metric {
+            "none" => String::new(),
+            "cost" => cost_text,
+            "both" => match (ctx_text.is_empty(), cost_text.is_empty()) {
+                (false, false) => format!("{ctx_text} · {cost_text}"),
+                (false, true) => ctx_text,
+                (true, false) => cost_text,
+                (true, true) => String::new(),
+            },
+            _ => ctx_text,
+        };
+
+        if body.is_empty() {
+            if self.protected_branch && metric != "none" {
+                " !".to_owned()
+            } else {
+                String::new()
+            }
+        } else if self.protected_branch {
+            format!(" {body} !")
+        } else {
+            format!(" {body}")
         }
     }
 
@@ -914,10 +963,49 @@ impl SurfaceReadings {
             summary.push(format!("距自动压缩 {rem} token"));
         }
 
+        let tel = snap.telemetry.as_ref();
+        let protected_branch = tel.and_then(|t| t.protected_branch) == Some(true);
+        let usage_thresholds = tel
+            .and_then(|t| t.usage_thresholds)
+            .unwrap_or_else(UsageThresholds::default_bands);
+        let running_agents = tel.and_then(|t| t.running_agents).unwrap_or(0);
+        let running_workflows = tel.and_then(|t| t.running_workflows).unwrap_or(0);
+        let last_turn_tokens = tel.and_then(|t| t.last_turn_tokens);
+
+        if protected_branch {
+            summary.push("受保护分支".to_owned());
+        }
+        if let Some(turn_tok) = last_turn_tokens {
+            summary.push(format!("上一轮 {}", short_number(turn_tok as f64)));
+        }
+        if running_agents > 0 {
+            summary.push(format!("运行中子代理 {running_agents}"));
+        }
+        if running_workflows > 0 {
+            summary.push(format!("运行中工作流 {running_workflows}"));
+        }
+        if running_agents > 0 || running_workflows > 0 {
+            let extra = match (running_agents > 0, running_workflows > 0) {
+                (true, true) => format!(" · 代理 {running_agents} / 工作流 {running_workflows}"),
+                (true, false) => format!(" · 运行中代理 {running_agents}"),
+                (false, true) => format!(" · 运行中工作流 {running_workflows}"),
+                (false, false) => String::new(),
+            };
+            runtime_tooltip = Some(match runtime_tooltip {
+                Some(base) => format!("{base}{extra}"),
+                None => extra.trim_start_matches(" · ").to_owned(),
+            });
+        }
+
         Self {
             percent,
             used_tokens: reading_tokens,
             window_estimated: estimated,
+            protected_branch,
+            usage_thresholds,
+            running_agents,
+            running_workflows,
+            last_turn_tokens,
             client_label,
             help: summary.join("\n"),
             islands,

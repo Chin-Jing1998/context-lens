@@ -1081,7 +1081,27 @@ pub fn run_all_self_tests() -> Result<()> {
 
     #[cfg(target_os = "macos")]
     {
-        eprintln!("[self-test] macOS right-click menu");
+        eprintln!("[self-test] macOS single-instance lock & right-click menu");
+        let lock_path = std::env::temp_dir().join(format!(
+            "context-lens-lock-selftest-{}.lock",
+            std::process::id()
+        ));
+        let first = crate::platform::macos::system::SingleInstanceLock::try_acquire(&lock_path)?;
+        check(
+            first.is_some(),
+            "first instance acquires exclusive desktop lock",
+        )?;
+        let second = crate::platform::macos::system::SingleInstanceLock::try_acquire(&lock_path)?;
+        check(
+            second.is_none(),
+            "second instance detects active lock contention",
+        )?;
+        drop(first);
+        let third = crate::platform::macos::system::SingleInstanceLock::try_acquire(&lock_path)?;
+        check(third.is_some(), "lock releases cleanly on drop")?;
+        drop(third);
+        let _ = fs::remove_file(&lock_path);
+
         crate::platform::macos::self_test_menu()?;
     }
 
