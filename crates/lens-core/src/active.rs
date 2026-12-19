@@ -1,4 +1,6 @@
-use crate::agy::{default_agy_roots, is_agy_id};
+#[cfg(target_os = "macos")]
+use crate::agy::default_agy_roots;
+use crate::agy::is_agy_id;
 use crate::claude_desktop::{ClaudeDesktopSessions, default_desktop_roots};
 use crate::orca::{
     OrcaSelection, is_orca_app, is_orca_terminal_host, orca_foreground_selection, orca_pane_agent,
@@ -33,6 +35,7 @@ static RE_WS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+").unwrap_or_else(|_| unreachable!()));
 static RE_PS_PID_CMD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(\d+)\s+(.+)$").unwrap_or_else(|_| unreachable!()));
+#[cfg(target_os = "macos")]
 static RE_PS_PID_PPID_COMM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(\d+)\s+(\d+)\s+(.+)$").unwrap_or_else(|_| unreachable!()));
 static RE_PS_PID_TTY: LazyLock<Regex> =

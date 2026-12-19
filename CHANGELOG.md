@@ -2,14 +2,15 @@
 
 All notable changes to Context Lens are documented in this file. Earlier Claude HUD history is retained below.
 
-## [Unreleased]
+## [0.15.0] - 2026-12-19
 
-### 新增与改进
+### 纯 Rust 全栈重构与架构升级
 
+- 使用纯 Rust Cargo Workspace（`lens-types`、`lens-hud-core`、`lens-hud-runtime`、`lens-core`、`lens-web`、`lens-server`、`lens-cli`、`lens-desktop`、`xtask`）与 Leptos 0.8 WASM 前端完整重写桌面端、CLI、回环 HTTP 服务与多客户端采集引擎，彻底移除 Node.js、Electron、Swift、PowerShell 与旧版脚本依赖，仅保留单个原生应用与统一 `context-lens` 可执行文件。
 - 桌面悬浮球与 Web 界面接入上游 HUD 能力：支持四段用量阈值（`usageCautionThreshold`、`usageWarningThreshold`、`usageCriticalThreshold`）、受保护分支告警（悬浮球红边指示与界面标签）、上一轮词元统计、运行中子代理与工作流计数，并在设置窗口新增终端 HUD 配置编辑器（`GET/POST /api/hud-config`，自动校验键值并拒绝经 HTTP 修改外部文件路径，支持撤销上次保存）与系统诊断面板（`GET /api/diagnostics`）。
-- 细化多客户端活动状态与遥测对齐：新增 `rejected`（已拒绝）活动状态以区分用户拒绝授权与真实执行失败，覆盖 Claude Code、Codex 与 Antigravity，并在三类原生客户端间对齐上一轮词元及运行中子代理和工作流统计。
-- 强化桌面端运行机制与交互：新增基于 `flock` 与 `NSDistributedNotificationCenter` 的单实例互斥锁与二次启动唤醒、基于 macOS 原生 `FSEventStream` 文件监听的 `GET /api/events` SSE 事件驱动刷新、`Option+Shift+L` 全局快捷键（Carbon `RegisterEventHotKey`）及 macOS 菜单栏实时读数（支持在仅图标、上下文、费用、上下文与费用间切换）。
-- 修复 macOS 发布剥离链路与启动项维护：关闭 Cargo 发布阶段对损坏 `rust-objcopy` 的调用，改为在签名打包前通过 `/usr/bin/strip -x` 剥离 `ContextLens` 与 `context-lens` 符号，安装 LaunchAgent 时自动清理历史备份仅保留最新 3 份。
+- 细化多客户端活动状态与遥测对齐：新增 `rejected`（已拒绝）活动状态以区分用户拒绝授权与真实执行失败，覆盖 Claude Code、Codex 与 Antigravity，并在三类原生客户端间对齐上一轮词元及运行中子代理和工作流统计，同时修复 AGY 与 Codex 的 MCP 及技能调用恢复与明细加载。
+- 强化桌面端运行机制与交互：新增基于 `flock` 与 `NSDistributedNotificationCenter` 的单实例互斥锁与二次启动唤醒、基于 macOS 原生 `FSEventStream` 文件监听的 `GET /api/events` SSE 事件驱动刷新、`Option+Shift+L` 全局快捷键（Carbon `RegisterEventHotKey`）、macOS 菜单栏实时读数（支持在仅图标、上下文、费用、上下文与费用间切换），并修复 macOS 右键菜单重入与环形岛事件分发。
+- 修复 macOS 发布剥离链路与启动项维护：关闭 Cargo 发布阶段对损坏 `rust-objcopy` 的调用，改为在签名打包前通过 `/usr/bin/strip -x` 剥离 `ContextLens` 与 `context-lens` 符号，安装 LaunchAgent 时自动清理历史备份仅保留最新 3 份；同步修复 Linux 与 Windows 跨平台条件编译与 GDI 类型校验。
 
 ### 上游同步
 

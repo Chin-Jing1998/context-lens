@@ -14,15 +14,14 @@ Context Lens 以悬浮球和七个环形岛展示当前会话的上下文、用�
 
 | 平台 | 文件 | 系统要求 |
 | --- | --- | --- |
-| macOS | [Context-Lens-0.14.5-mac-arm64.zip](https://github.com/Chin-Jing1998/context-lens/releases/download/v0.14.5/Context-Lens-0.14.5-mac-arm64.zip) | macOS 13.5 及以上，Apple Silicon |
-| Windows 安装版 | [Context-Lens-0.14.5-win-x64-setup.exe](https://github.com/Chin-Jing1998/context-lens/releases/download/v0.14.5/Context-Lens-0.14.5-win-x64-setup.exe) | Windows 10 及以上，x64 |
-| Windows 便携版 | [Context-Lens-0.14.5-win-x64-portable.exe](https://github.com/Chin-Jing1998/context-lens/releases/download/v0.14.5/Context-Lens-0.14.5-win-x64-portable.exe) | Windows 10 及以上，x64 |
+| macOS | [Context-Lens-0.15.0-mac-arm64.zip](https://github.com/Chin-Jing1998/context-lens/releases/download/v0.15.0/Context-Lens-0.15.0-mac-arm64.zip) | macOS 13.5 及以上，Apple Silicon |
+| Windows 便携版 | [Context-Lens-0.15.0-win-x64-portable.exe](https://github.com/Chin-Jing1998/context-lens/releases/download/v0.15.0/Context-Lens-0.15.0-win-x64-portable.exe) | Windows 10 及以上，x64 |
 
 macOS 将应用放入 Applications 后启动；需要读取前台会话时，在系统设置的“隐私与安全”中为实际安装的 Context Lens 授予辅助功能权限。源码构建运行 `cargo xtask build-macos-app --install`，无需 Node.js 运行时。
 
 ### macOS 首次打开
 
-v0.14.5 的 macOS 包使用临时签名，尚未通过 Apple 公证。浏览器下载后，macOS 会拦截首次启动并提示无法验证开发者；这与辅助功能授权是两项独立检查。
+v0.15.0 的 macOS 包使用临时签名，尚未通过 Apple 公证。浏览器下载后，macOS 会拦截首次启动并提示无法验证开发者；这与辅助功能授权是两项独立检查。
 
 1. 将 `Context Lens.app` 放入 Applications，尝试打开一次。
 2. 打开“系统设置 → 隐私与安全性”，在对应 Context Lens 的拦截记录处选择“仍要打开”，再确认“打开”。这是 [Apple 提供的单个应用启动例外流程](https://support.apple.com/zh-cn/102445)。
@@ -44,7 +43,7 @@ xattr -dr com.apple.quarantine '/Applications/Context Lens.app'
 
 随后重新打开应用。此命令为该应用建立启动例外，不更改系统全局 Gatekeeper 设置；安装在其他目录时，应使用实际应用路径。
 
-Windows 安装版可以选择安装目录并创建桌面及开始菜单快捷方式。便携版可直接启动；两者均自带运行环境。托盘菜单提供设置、显示悬浮球、固定位置和退出操作。
+Windows 便携版为单个原生可执行文件，无需额外运行环境即可直接启动。托盘菜单提供设置、显示悬浮球、固定位置和退出操作。
 
 ## 主题与布局
 
@@ -94,9 +93,9 @@ Desktop / SDK 会话没有实时采样，并不等于状态栏命令未配置。
 
 桌面与 CLI 源码位于 [main](https://github.com/Chin-Jing1998/context-lens/tree/main) 分支，采用纯 Rust Workspace 与 Leptos WASM 前端架构。安装 Rust 工具链（含 `wasm32-unknown-unknown` 目标）与 `trunk` 后，macOS 执行 `cargo xtask build-macos-app`，Windows 执行 `cargo xtask bundle-windows`。图标资源由 `cargo xtask icons` 从同一个 SVG 生成。
 
-GitHub Actions 的 CI 工作流构建纯 Rust macOS ZIP，Windows desktop 工作流构建 Windows 安装版与便携版。构建产物均附带 SHA-256 校验文件，版本号统一来自 `Cargo.toml`。源码构建产物与 Releases 中的正式发布包分别提供。
+GitHub Actions 的 CI 工作流构建纯 Rust macOS ZIP，Windows desktop 工作流构建 Windows 便携版。构建产物均附带 SHA-256 校验文件，版本号统一来自 `Cargo.toml`。源码构建产物与 Releases 中的正式发布包分别提供。
 
-Windows 桌面采用原生 Win32 分层窗口、`tiny-skia` 矢量渲染、COM UI Automation 与系统内置 WebView2 运行时，不依赖 Electron 或 Node.js。构建流程生成 NSIS 安装版和便携版，并启动打包后的 `ContextLens.exe --smoke-test` 核验本地服务与界面入口。
+Windows 桌面采用原生 Win32 分层窗口、`tiny-skia` 矢量渲染、COM UI Automation 与系统内置 WebView2 运行时，不依赖 Electron 或 Node.js。构建流程生成便携版可执行文件，并启动打包后的 `Context-Lens-*-win-x64-portable.exe --smoke-test` 核验本地服务与界面入口。
 
 ### macOS 发布签名与公证
 

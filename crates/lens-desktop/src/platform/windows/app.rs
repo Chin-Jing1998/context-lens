@@ -28,8 +28,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, GetDC, ReleaseDC, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET, FONT_CLIP_PRECISION,
+    FONT_OUTPUT_PRECISION, FONT_QUALITY, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
@@ -134,10 +135,10 @@ fn upload_layered_surface(
                     0,
                     0,
                     0,
-                    0,
-                    0,
-                    0,
-                    0,
+                    FONT_CHARSET(0),
+                    FONT_OUTPUT_PRECISION(0),
+                    FONT_CLIP_PRECISION(0),
+                    FONT_QUALITY(0),
                     0,
                     PCWSTR(face.as_ptr()),
                 );
@@ -709,14 +710,17 @@ pub fn run_windows_app(launch: LaunchConfig, args: &[String]) -> Result<()> {
         .map(|h| h.join("desktop.json"))
         .unwrap_or_else(DesktopPrefs::default_path);
     let prefs = DesktopPrefs::load_from(&prefs_path);
-    let mut state = DesktopState::default();
-    state.ui_style = LensUIStyle::new(prefs.ui_theme_enum());
-    state.is_position_locked = prefs.position_locked;
     let area = work_area();
-    state.ball_origin = prefs
+    let ball_origin = prefs
         .saved_position()
         .map(|p| clamped_origin(p, DesktopState::BALL_SIZE, area))
         .unwrap_or_else(|| Point::new(area.max_x() - 96.0, area.mid_y()));
+    let state = DesktopState {
+        ui_style: LensUIStyle::new(prefs.ui_theme_enum()),
+        is_position_locked: prefs.position_locked,
+        ball_origin,
+        ..DesktopState::default()
+    };
 
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();

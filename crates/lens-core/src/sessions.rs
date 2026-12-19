@@ -1,6 +1,8 @@
 use crate::context::{percentage_number, token_number};
 use crate::quota::claude_quota;
-use crate::settings::{LaunchSettings, atomic_json, launch_settings, lens_home};
+#[cfg(unix)]
+use crate::settings::launch_settings;
+use crate::settings::{LaunchSettings, atomic_json, lens_home};
 use crate::usage::{merge_cumulative, merge_requests};
 use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
@@ -18,6 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
@@ -29,10 +32,13 @@ static RE_CODEX_BASE_UUID: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_WS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+").unwrap_or_else(|_| unreachable!()));
+#[cfg(unix)]
 static RE_PS_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^\s*(\d+)\s+(.+)$").unwrap_or_else(|_| unreachable!()));
+#[cfg(unix)]
 static RE_CLAUDE_CMD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[/\s])claude(?:\s|$)").unwrap_or_else(|_| unreachable!()));
+#[cfg(unix)]
 static RE_AUTOCOMPACT_FLAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:^|\s)--autocompact(?:=|\s+)["']?([\d.kKmM]+|auto)\b"#)
         .unwrap_or_else(|_| unreachable!())
