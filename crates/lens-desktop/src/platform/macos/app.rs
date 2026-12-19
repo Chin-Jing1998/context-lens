@@ -26,10 +26,11 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, Sel};
 use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy,
-    NSBackingStoreType, NSColor, NSEvent, NSGraphicsContext, NSImage, NSMenu, NSMenuItem, NSPanel,
-    NSRunningApplication, NSScreen, NSStatusBar, NSStatusItem, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSAppearanceCustomization,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent,
+    NSGraphicsContext, NSImage, NSMenu, NSMenuItem, NSPanel, NSRunningApplication, NSScreen,
+    NSStatusBar, NSStatusItem, NSTrackingArea, NSTrackingAreaOptions,
+    NSUserInterfaceLayoutDirection, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowCollectionBehavior,
     NSWindowStyleMask, NSWorkspace,
 };
@@ -167,6 +168,43 @@ fn with_ctrl_ref<R>(f: impl FnOnce(&AppController) -> R) -> Option<R> {
         let borrow = cell.try_borrow().ok()?;
         borrow.as_ref().map(f)
     })
+}
+
+fn event_screen_point(view: &NSView, event: &NSEvent) -> Point {
+    let loc = event.locationInWindow();
+    view.window()
+        .map(|w| {
+            let p = w.convertPointToScreen(loc);
+            Point::new(p.x, p.y)
+        })
+        .unwrap_or_else(|| {
+            let p = NSEvent::mouseLocation();
+            Point::new(p.x, p.y)
+        })
+}
+
+struct BallMenuGuard;
+
+impl Drop for BallMenuGuard {
+    fn drop(&mut self) {
+        with_ctrl(|c| c.finish_ball_menu());
+    }
+}
+
+fn present_ball_menu(point: Point) -> bool {
+    let Some((menu, anchor)) = with_ctrl(|c| c.prepare_ball_menu(point)).flatten() else {
+        return false;
+    };
+    let _guard = BallMenuGuard;
+    // Run AppKit's modal menu loop with CTRL unborrowed so menuWillOpen:,
+    // menu actions (showPanel:, showSettings:, toggleBall:, etc.), and
+    // drawRect: can safely re-enter AppController.
+    let _ = menu.popUpMenuPositioningItem_atLocation_inView(
+        None,
+        NSPoint::new(anchor.x, anchor.y),
+        None,
+    );
+    true
 }
 
 fn ns_rect(r: Rect) -> NSRect {
@@ -344,20 +382,28 @@ define_class!(
             });
         }
 
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> Bool {
+            with_ctrl(|c| c.toggle_orbit());
+            Bool::YES
+        }
+
+        #[unsafe(method(accessibilityPerformShowMenu))]
+        fn accessibility_perform_show_menu(&self) -> Bool {
+            let Some(win) = self.window() else {
+                return Bool::NO;
+            };
+            let frame = rect_from_ns(win.frame());
+            if present_ball_menu(Point::new(frame.mid_x(), frame.mid_y())) {
+                Bool::YES
+            } else {
+                Bool::NO
+            }
+        }
+
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            let loc = event.locationInWindow();
-            let screen_pt = self
-                .window()
-                .map(|w| {
-                    let p = w.convertPointToScreen(loc);
-                    Point::new(p.x, p.y)
-                })
-                .unwrap_or_else(|| {
-                    let p = NSEvent::mouseLocation();
-                    Point::new(p.x, p.y)
-                });
-            with_ctrl(|c| c.show_ball_menu(screen_pt));
+            present_ball_menu(event_screen_point(self, event));
         }
 
         #[unsafe(method(mouseDown:))]
@@ -365,22 +411,10 @@ define_class!(
             let flags = event.modifierFlags();
             if flags.contains(objc2_app_kit::NSEventModifierFlags::Control) {
                 with_ctrl(|c| c.control_click = true);
-                unsafe {
-                    let _: () = msg_send![self, rightMouseDown: event];
-                }
+                present_ball_menu(event_screen_point(self, event));
                 return;
             }
-            let loc = event.locationInWindow();
-            let mouse_pt = self
-                .window()
-                .map(|w| {
-                    let p = w.convertPointToScreen(loc);
-                    Point::new(p.x, p.y)
-                })
-                .unwrap_or_else(|| {
-                    let p = NSEvent::mouseLocation();
-                    Point::new(p.x, p.y)
-                });
+            let mouse_pt = event_screen_point(self, event);
             let win_origin = self
                 .window()
                 .map(|w| {
@@ -532,8 +566,18 @@ define_class!(
             }
         }
 
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            present_ball_menu(event_screen_point(self, event));
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
+            let flags = event.modifierFlags();
+            if flags.contains(objc2_app_kit::NSEventModifierFlags::Control) {
+                present_ball_menu(event_screen_point(self, event));
+                return;
+            }
             let local = self.convertPoint_fromView(event.locationInWindow(), None);
             with_ctrl(|c| {
                 if let Some(island) =
@@ -983,8 +1027,16 @@ impl AppController {
             ]
         };
         ball_view.setWantsLayer(true);
+        ball_view.setAccessibilityElement(true);
+        unsafe {
+            ball_view.setAccessibilityRole(Some(NSAccessibilityButtonRole));
+        }
+        ball_view.setAccessibilityLabel(Some(&NSString::from_str(
+            "Context Lens 悬浮球；点击展开，拖动移动，右键打开菜单",
+        )));
         let ball_container = glass_content(mtm, &ball_view, 28.0, None);
         ball.setContentView(Some(&ball_container));
+        ball.layoutIfNeeded();
 
         // 2. Radial Orbit NSPanel (256x256)
         let orbit = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -1019,6 +1071,7 @@ impl AppController {
         let orbit_container = glass_content(mtm, &orbit_view, 28.0, Some(mask_path));
         unsafe { CGPathRelease(mask_path) };
         orbit.setContentView(Some(&orbit_container));
+        orbit.layoutIfNeeded();
 
         // 3. Detail Panel + WKWebView
         let init_size = Size::new(
@@ -1174,6 +1227,7 @@ impl AppController {
             )
         };
         let themes_menu = NSMenu::new(mtm);
+        themes_menu.setAutoenablesItems(false);
         if let Some(ref delegate) = self.delegate {
             unsafe {
                 let _: () = msg_send![&themes_menu, setDelegate: &**delegate];
@@ -1211,6 +1265,9 @@ impl AppController {
     fn sync_menu_items(&self, menu: &NSMenu) {
         let items = menu.itemArray();
         for item in items.iter() {
+            if let Some(sub) = item.submenu() {
+                self.sync_menu_items(&sub);
+            }
             let Some(action) = item.action() else {
                 continue;
             };
@@ -1262,34 +1319,36 @@ impl AppController {
         }
     }
 
-    fn show_ball_menu(&mut self, point: Point) {
+    fn prepare_ball_menu(&mut self, point: Point) -> Option<(Retained<NSMenu>, Point)> {
         if !self.state.visibility.ball || self.state.positioning || self.ball_menu_open {
-            return;
+            return None;
         }
-        let Some(menu) = self.ball_menu.clone() else {
-            return;
-        };
+        let menu = self.ball_menu.clone()?;
         let screen = screen_visible_for_point(self.mtm, point);
         self.ball_menu_open = true;
         self.close_orbit(true, "ball-menu", true);
         self.sync_menu_items(&menu);
+        menu.update();
         let sz = menu.size();
+        let right_to_left = NSApplication::sharedApplication(self.mtm)
+            .userInterfaceLayoutDirection()
+            == NSUserInterfaceLayoutDirection::RightToLeft;
         let anchor = menu_anchor(
             point,
             Size::new(sz.width, sz.height),
             screen.inset(8.0, 8.0),
-            false,
+            right_to_left,
         );
-        let _ = menu.popUpMenuPositioningItem_atLocation_inView(
-            None,
-            NSPoint::new(anchor.x, anchor.y),
-            None,
-        );
+        Some((menu, anchor))
+    }
+
+    fn finish_ball_menu(&mut self) {
         let cur_mouse = NSEvent::mouseLocation();
         if let Some(ref b) = self.ball {
-            self.suppress_ball_hover =
-                rect_from_ns(b.frame()).contains_point(Point::new(cur_mouse.x, cur_mouse.y));
+            self.suppress_ball_hover = !self.state.orbit_open
+                && rect_from_ns(b.frame()).contains_point(Point::new(cur_mouse.x, cur_mouse.y));
         }
+        self.control_click = false;
         self.ball_menu_open = false;
     }
 
@@ -2531,6 +2590,242 @@ pub fn run_macos_app(launch: LaunchConfig, args: &[String]) -> Result<()> {
     });
     if let Ok(owned) = Arc::try_unwrap(backend) {
         owned.shutdown();
+    }
+    Ok(())
+}
+
+pub fn self_test_macos_menu() -> Result<()> {
+    let check_sel = |cls: &AnyClass, selector: Sel, label: &str| -> Result<()> {
+        let responds: bool = unsafe { msg_send![cls, instancesRespondToSelector: selector] };
+        if !responds {
+            bail!("Objective-C selector check failed: {label}");
+        }
+        Ok(())
+    };
+
+    let ball_cls = LensBallView::class();
+    check_sel(
+        ball_cls,
+        sel!(rightMouseDown:),
+        "LensBallView.rightMouseDown:",
+    )?;
+    check_sel(ball_cls, sel!(mouseDown:), "LensBallView.mouseDown:")?;
+    check_sel(
+        ball_cls,
+        sel!(accessibilityPerformPress),
+        "LensBallView.accessibilityPerformPress",
+    )?;
+    check_sel(
+        ball_cls,
+        sel!(accessibilityPerformShowMenu),
+        "LensBallView.accessibilityPerformShowMenu",
+    )?;
+
+    let orbit_cls = LensOrbitView::class();
+    check_sel(
+        orbit_cls,
+        sel!(rightMouseDown:),
+        "LensOrbitView.rightMouseDown:",
+    )?;
+    check_sel(orbit_cls, sel!(mouseDown:), "LensOrbitView.mouseDown:")?;
+
+    let del_cls = LensAppDelegate::class();
+    for (selector, name) in [
+        (sel!(menuWillOpen:), "LensAppDelegate.menuWillOpen:"),
+        (sel!(showPanel:), "LensAppDelegate.showPanel:"),
+        (sel!(collapsePanel:), "LensAppDelegate.collapsePanel:"),
+        (sel!(toggleBall:), "LensAppDelegate.toggleBall:"),
+        (
+            sel!(togglePositionLock:),
+            "LensAppDelegate.togglePositionLock:",
+        ),
+        (sel!(chooseUITheme:), "LensAppDelegate.chooseUITheme:"),
+        (sel!(showSettings:), "LensAppDelegate.showSettings:"),
+        (sel!(quitApp:), "LensAppDelegate.quitApp:"),
+    ] {
+        check_sel(del_cls, selector, name)?;
+    }
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Ok(());
+    };
+
+    let prefs_path = std::env::temp_dir().join(format!(
+        "context-lens-menu-selftest-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&prefs_path);
+
+    struct TestCtrlCleanup(PathBuf);
+    impl Drop for TestCtrlCleanup {
+        fn drop(&mut self) {
+            CTRL.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = TestCtrlCleanup(prefs_path.clone());
+
+    let (poll_tx, _poll_cmd_rx) = mpsc::channel();
+    let (_poll_reply_tx, poll_rx) = mpsc::channel();
+    let delegate: Retained<LensAppDelegate> =
+        unsafe { msg_send![LensAppDelegate::alloc(mtm), init] };
+
+    let mut state = DesktopState::default();
+    state.visibility.restore();
+
+    let mut default_values = std::collections::BTreeMap::new();
+    for island in LensIsland::ALL {
+        default_values.insert(island, "—".to_owned());
+    }
+
+    let mut ctrl = AppController {
+        mtm,
+        prefs_path,
+        prefs: DesktopPrefs::default(),
+        ball_render: BallRenderData {
+            percent: None,
+            used_tokens: None,
+            window_estimated: false,
+            style: state.ui_style,
+            pressed_highlight: false,
+        },
+        orbit_render: OrbitRenderData {
+            selected: None,
+            values: default_values,
+            style: state.ui_style,
+        },
+        state,
+        backend_port: 0,
+        origin: String::new(),
+        poll_tx,
+        poll_rx,
+        ball: None,
+        ball_view: None,
+        orbit: None,
+        orbit_view: None,
+        panel: None,
+        web: None,
+        status: None,
+        ball_menu: None,
+        delegate: Some(delegate.clone()),
+        tick_timer: None,
+        island_heights: HashMap::new(),
+        hover_island: None,
+        hover_since: Instant::now(),
+        left_since: None,
+        last_poll_at: Instant::now(),
+        mouse_start: Point::ZERO,
+        window_start: Point::ZERO,
+        dragged: false,
+        control_click: true,
+        ball_menu_open: false,
+        suppress_ball_hover: false,
+        target_pid: None,
+        visible_hint: FrontmostSession::default(),
+        agy_ax_gate: AntigravityAXGate::default(),
+        supported_foreground: false,
+        target_revision: 0,
+        active_in_flight: false,
+        snapshot_in_flight: false,
+        detection_requested: false,
+        reported_accessibility: None,
+        pending_settings: false,
+        web_ready: false,
+        started_at: Instant::now(),
+        audit_path: None,
+        audit_events: Vec::new(),
+    };
+    let ball_menu = ctrl.make_menu();
+    ctrl.ball_menu = Some(ball_menu);
+
+    CTRL.with(|cell| {
+        *cell.borrow_mut() = Some(ctrl);
+    });
+
+    let Some((menu, anchor)) =
+        with_ctrl(|c| c.prepare_ball_menu(Point::new(1516.0, 319.0))).flatten()
+    else {
+        bail!("prepare_ball_menu returned None");
+    };
+    if !anchor.x.is_finite() || !anchor.y.is_finite() {
+        bail!("prepare_ball_menu produced non-finite anchor");
+    }
+
+    {
+        let _guard = BallMenuGuard;
+        if with_ctrl_ref(|c| c.ball_menu_open) != Some(true) {
+            bail!("CTRL must be borrowable with ball_menu_open=true during menu tracking");
+        }
+
+        // Simulate AppKit menuWillOpen: for both root menu and submenu while tracking.
+        unsafe {
+            let _: () = msg_send![&delegate, menuWillOpen: &*menu];
+        }
+        let items = menu.itemArray();
+        if items.count() != 9 {
+            bail!("expected 9 top-level menu items, got {}", items.count());
+        }
+        let themes_menu = items
+            .objectAtIndex(4)
+            .submenu()
+            .ok_or_else(|| anyhow::anyhow!("theme submenu missing"))?;
+        unsafe {
+            let _: () = msg_send![&delegate, menuWillOpen: &*themes_menu];
+        }
+        let theme_items = themes_menu.itemArray();
+        if theme_items.count() != LensUITheme::ALL.len() {
+            bail!(
+                "expected {} theme submenu items, got {}",
+                LensUITheme::ALL.len(),
+                theme_items.count()
+            );
+        }
+        if theme_items.objectAtIndex(0).state() != 1 {
+            bail!("active theme item must be checked after menuWillOpen:");
+        }
+
+        // Dispatch real Objective-C menu item actions while menu is open.
+        menu.performActionForItemAtIndex(3); // togglePositionLock:
+        if with_ctrl_ref(|c| c.state.is_position_locked) != Some(true) {
+            bail!("togglePositionLock: failed to re-enter CTRL during menu tracking");
+        }
+
+        themes_menu.performActionForItemAtIndex(1); // chooseUITheme:
+        let expected_theme = LensUITheme::ALL[1];
+        if with_ctrl_ref(|c| c.state.ui_style.theme) != Some(expected_theme) {
+            bail!("chooseUITheme: failed to switch theme during menu tracking");
+        }
+
+        menu.performActionForItemAtIndex(0); // showPanel:
+        if with_ctrl_ref(|c| c.state.visibility.panel && c.state.orbit_open) != Some(true) {
+            bail!("showPanel: failed to open panel during menu tracking");
+        }
+
+        unsafe {
+            let _: () = msg_send![&delegate, menuWillOpen: &*menu];
+        }
+        if !items.objectAtIndex(1).isEnabled() {
+            bail!("collapsePanel: item must be enabled while panel is visible");
+        }
+        if items.objectAtIndex(3).title().to_string() != "解锁位置" {
+            bail!("togglePositionLock: title did not sync to 解锁位置");
+        }
+
+        menu.performActionForItemAtIndex(1); // collapsePanel:
+        if with_ctrl_ref(|c| c.state.visibility.panel) != Some(false) {
+            bail!("collapsePanel: failed to collapse panel during menu tracking");
+        }
+
+        menu.performActionForItemAtIndex(2); // toggleBall:
+        if with_ctrl_ref(|c| c.state.visibility.ball) != Some(false) {
+            bail!("toggleBall: failed to hide ball during menu tracking");
+        }
+    }
+
+    if with_ctrl_ref(|c| !c.ball_menu_open && !c.control_click) != Some(true) {
+        bail!("BallMenuGuard failed to reset ball_menu_open and control_click");
     }
     Ok(())
 }

@@ -1079,6 +1079,12 @@ pub fn run_all_self_tests() -> Result<()> {
     eprintln!("[self-test] drag lifecycle");
     check_drag_lifecycle()?;
 
+    #[cfg(target_os = "macos")]
+    {
+        eprintln!("[self-test] macOS right-click menu");
+        crate::platform::macos::self_test_menu()?;
+    }
+
     println!(
         "Context Lens desktop checks passed: seven islands, nine fixed themes, persistence, four Times New Roman faces, hit regions, identity, bounds and visibility"
     );
