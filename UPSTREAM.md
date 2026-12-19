@@ -1,3 +1,9 @@
+---
+author: Chin_Jing1998
+last_modified_by: Chin_Jing1998
+revision_date: 2026-12-19
+---
+
 # 上游同步与本仓库维护
 
 Context Lens 由 Chin-Jing1998 维护，派生自 [jarrodwatts/claude-hud](https://github.com/jarrodwatts/claude-hud)。保留完整提交历史与原 MIT 许可。
@@ -8,8 +14,7 @@ Context Lens 由 Chin-Jing1998 维护，派生自 [jarrodwatts/claude-hud](https
 | --- | --- |
 | `origin` | `https://github.com/Chin-Jing1998/context-lens.git`，本项目的推送目标 |
 | `upstream` | `https://github.com/jarrodwatts/claude-hud.git`，原项目的只读同步源 |
-| `main` | 本项目经过验证的改名与功能提交 |
-| `codex/hud-multi-client` | 多客户端 HUD 功能开发分支 |
+| `main` | 本项目经过验证的纯 Rust 主分支 |
 
 派生基线为 `33b51db6ceb5d0c91dc9c22404abcabacc8603b0`（上游 0.10.0，2026-10-05 核对）。`main` 包含本项目改动，不能通过强制覆盖的方式同步上游。
 
@@ -36,26 +41,15 @@ git push origin main
 
 如果 `git merge` 报告冲突，停止后续步骤，先解决冲突并检查 Context Lens 的插件名、安装命令、配置目录、环境变量和仓库链接。保留上游的功能修复，同时保留本项目身份与纯 Rust 架构。解决后提交合并、运行测试并推送。不要使用 `reset --hard`、强制推送或 `gh repo sync --force` 替换本项目的提交。
 
-再把通过验证的主分支合入开发分支：
-
-```bash
-git switch codex/hud-multi-client
-git merge --no-edit main
-cargo test --workspace
-git push origin codex/hud-multi-client
-```
-
 GitHub 的 Fork 关系提供上游对照与 Sync fork 入口；当改名或功能提交与上游冲突时，使用上述本地合并流程处理。此仓库不配置定时自动合并。
 
-主分支推送会运行 CI 与构建。首次启用 Fork 的 Actions 后，或需要重新验证某次同步时，也可手动运行：
+主分支推送会运行 CI 与跨平台构建。首次启用 Fork 的 Actions 后，或需要重新验证某次同步时，也可手动运行：
 
 ```bash
 gh workflow run ci.yml --ref main
-gh workflow run build-dist.yml --ref main
+gh workflow run desktop-windows.yml --ref main
 gh run list --branch main
 ```
-
-等待 CI 和 Build dist 成功后，执行 `git pull --ff-only origin main`，接收构建工作流生成的 `dist/` 提交。
 
 ## 重新克隆
 
@@ -67,6 +61,7 @@ git remote set-url --push upstream DISABLED
 git config remote.pushDefault origin
 gh repo set-default Chin-Jing1998/context-lens
 git fetch upstream main
+cargo xtask build-web
 cargo test --workspace
 ```
 
@@ -79,5 +74,5 @@ cargo test --workspace
 - HUD 配置：`~/.claude/plugins/context-lens/config.json`；目录覆盖文件：`$CLAUDE_CONFIG_DIR/context-lens.json`。
 - 本项目环境变量前缀：`CONTEXT_LENS_`。`CLAUDE_CONFIG_DIR` 属于 Claude Code，自身名称保持原样。
 - 现有 Claude HUD 安装与配置不会被本仓库的构建或测试改写。安装 Context Lens 是独立步骤，setup 会备份被替换的状态栏设置。
-- `LICENSE`、历史 `CHANGELOG.md` 及原始 Git 提交保留上游归属；这些历史名称不代表当前产品名称。
-- 按上游约定，功能提交不纳入生成的 `dist/`；主分支的构建工作流负责更新它。发布前需确认构建工作流已成功。
+- `LICENSE`、历史 `CHANGELOG.md` 及原始 Git 提交保留上游归属。
+- 生成的 `target/`、`crates/lens-web/dist/` 与 `desktop/build/` 均不纳入版本控制，由 CI 或本地 `cargo xtask` 按需构建。

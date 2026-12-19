@@ -255,7 +255,7 @@ pub const AX_MAIN_WINDOW: &str = "AXMainWindow";
 pub const AX_MINIMIZED: &str = "AXMinimized";
 pub const AX_FOCUSED_UI_ELEMENT: &str = "AXFocusedUIElement";
 
-/// Bounded accessibility navigation reader matching `ContextLens.swift::navigationSession`
+/// Bounded accessibility navigation reader
 /// (180 ms deadline, 900 visited nodes, depth 24, max 120 children per node, zero message-content reads).
 pub fn navigation_session<R: AxNodeReader>(
     root: &R::Element,

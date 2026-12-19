@@ -39,24 +39,15 @@ Thumbs.db
 secrets/
 credentials/
 
-# Test coverage
-coverage/
-.nyc_output/
-
 # Temp files
 tmp/
 temp/
 *.tmp
 
-# Lock files (keep package-lock.json for npm)
-yarn.lock
-bun.lock
-
 # Local code-navigation indexes and research archives
 .codegraph/
 .serena/
 web-archive/
-desktop/build/
 # Local UI captures and session evidence stay outside the public source tree.
 docs/design/
 .agents/

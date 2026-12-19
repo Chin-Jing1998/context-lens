@@ -8,7 +8,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -267,6 +267,3 @@ fn read_deepseek_reader<R: BufRead>(
     sess.complete = complete && !seeded;
     Ok(vec![sess])
 }
-
-#[allow(dead_code)]
-fn _ensure_read_trait_import<R: Read>(_: &R) {}

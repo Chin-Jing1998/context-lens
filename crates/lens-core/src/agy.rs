@@ -20,7 +20,7 @@ use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -1275,6 +1275,3 @@ pub fn read_agy_live_in(
     live.percent = percent;
     Some(live)
 }
-
-#[allow(dead_code)]
-fn _ensure_btreemap_used(_: &BTreeMap<String, String>) {}
