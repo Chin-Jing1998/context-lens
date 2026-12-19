@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lens-types",
+    "crates/lens-hud-core",
+    "crates/lens-hud-runtime",
+    "crates/lens-core",
+    "crates/lens-server",
+    "crates/lens-cli",
+    "crates/lens-desktop",
+    "crates/xtask",
+]
+exclude = [
+    "crates/lens-web",
+]
+
+[workspace.package]
+version = "0.14.5"
+edition = "2024"
+authors = ["Chin_Jing1998"]
+license = "MIT"
+repository = "https://github.com/Chin-Jing1998/context-lens"
+homepage = "https://github.com/Chin-Jing1998/context-lens"
+description = "Context and usage HUD and desktop monitor maintained by Chin_Jing1998"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["json"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+chrono-tz = "0.10"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+iana-time-zone = "0.1"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+resvg = "0.45"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rust-embed = { version = "8", features = ["debug-embed"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tiktoken-rs = "0.12"
+tiny-skia = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "io-util", "signal", "fs"] }
+toml = "0.8"
+tracing = "0.1"
+unicode-segmentation = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zstd = "0.13"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

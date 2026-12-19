@@ -1,7 +1,7 @@
 ---
 author: Chin_Jing1998
 last_modified_by: Chin_Jing1998
-revision_date: 2026-11-21
+revision_date: 2026-12-19
 ---
 
 # Context Lens 桌面应用
@@ -18,7 +18,7 @@ Context Lens 以悬浮球和七个环形岛展示当前会话的上下文、用�
 | Windows 安装版 | [Context-Lens-0.14.5-win-x64-setup.exe](https://github.com/Chin-Jing1998/context-lens/releases/download/v0.14.5/Context-Lens-0.14.5-win-x64-setup.exe) | Windows 10 及以上，x64 |
 | Windows 便携版 | [Context-Lens-0.14.5-win-x64-portable.exe](https://github.com/Chin-Jing1998/context-lens/releases/download/v0.14.5/Context-Lens-0.14.5-win-x64-portable.exe) | Windows 10 及以上，x64 |
 
-macOS 将应用放入 Applications 后启动；需要读取前台会话时，在系统设置的“隐私与安全”中为实际安装的 Context Lens 授予辅助功能权限。源码安装运行 `npm ci`、`npm run build` 和 `node scripts/build-desktop.mjs --install`，该方式同时注册登录启动任务。
+macOS 将应用放入 Applications 后启动；需要读取前台会话时，在系统设置的“隐私与安全”中为实际安装的 Context Lens 授予辅助功能权限。源码构建运行 `cargo xtask build-macos-app --install`，无需 Node.js 运行时。
 
 ### macOS 首次打开
 
@@ -56,7 +56,7 @@ Windows 安装版可以选择安装目录并创建桌面及开始菜单快捷方
 
 ### Antigravity
 
-macOS 和 Windows 支持独立 Antigravity 应用和 `agy` CLI。桌面悬浮球跟随前台的 Antigravity 对话。终端内可通过进程会话锁自动识别唯一的 `agy` 会话，也可用 `context-lens list --client agy` 查找会话，再用 `context-lens watch --session agy:<ID>` 查看。源码环境的 AGY 读取使用 Node.js 24 的 SQLite 模块。
+macOS 和 Windows 支持独立 Antigravity 应用和 `agy` CLI。桌面悬浮球跟随前台的 Antigravity 对话。终端内可通过进程会话锁自动识别唯一的 `agy` 会话，也可用 `context-lens list --client agy` 查找会话，再用 `context-lens watch --session agy:<ID>` 查看。AGY 本地会话读取直接通过内嵌的 SQLite 与 Protobuf 解析引擎完成，无需外部运行时。
 
 会话数据库提供当前上下文预算。`agy` 的原生状态行也提供完整窗口、占用率和已上报的订阅额度。可在该次 CLI 启动中接入采样：
 
@@ -92,18 +92,18 @@ Desktop / SDK 会话没有实时采样，并不等于状态栏命令未配置。
 
 ## 从源码构建
 
-桌面构建源码位于 [main](https://github.com/Chin-Jing1998/context-lens/tree/main) 分支。构建工具使用 Node.js 24。运行 `npm ci` 和 `npm run build` 后，macOS 执行 `node scripts/build-desktop.mjs`，Windows 执行 `npm run build:windows`。图标资源由 `npm run build:icons` 从同一个 SVG 生成。
+桌面与 CLI 源码位于 [main](https://github.com/Chin-Jing1998/context-lens/tree/main) 分支，采用纯 Rust Workspace 与 Leptos WASM 前端架构。安装 Rust 工具链（含 `wasm32-unknown-unknown` 目标）与 `trunk` 后，macOS 执行 `cargo xtask build-macos-app`，Windows 执行 `cargo xtask bundle-windows`。图标资源由 `cargo xtask icons` 从同一个 SVG 生成。
 
-GitHub Actions 的 CI 工作流提供 macOS ZIP，Windows desktop 工作流提供 Windows 安装版与便携版。构建产物均附带 SHA-256 校验文件，版本号来自 `package.json`。源码构建产物与 Releases 中的正式发布包分别提供。
+GitHub Actions 的 CI 工作流构建纯 Rust macOS ZIP，Windows desktop 工作流构建 Windows 安装版与便携版。构建产物均附带 SHA-256 校验文件，版本号统一来自 `Cargo.toml`。源码构建产物与 Releases 中的正式发布包分别提供。
 
-Windows 桌面基于 [Electron 的 Windows 10 及以上平台支持](https://github.com/electron/electron#platform-support)。构建流程生成 NSIS 安装版和便携版，并启动打包后的程序核验本地服务与界面入口。
+Windows 桌面采用原生 Win32 分层窗口、`tiny-skia` 矢量渲染、COM UI Automation 与系统内置 WebView2 运行时，不依赖 Electron 或 Node.js。构建流程生成 NSIS 安装版和便携版，并启动打包后的 `ContextLens.exe --smoke-test` 核验本地服务与界面入口。
 
 ### macOS 发布签名与公证
 
 面向浏览器下载的 macOS 发布包需要 [Developer ID 签名与 Apple 公证](https://developer.apple.com/developer-id/)。在构建环境中设置 `CONTEXT_LENS_MAC_SIGNING_IDENTITY` 为钥匙串中有效的 Developer ID Application 身份，设置 `CONTEXT_LENS_MAC_NOTARY_PROFILE` 为已通过 `notarytool store-credentials` 保存的钥匙串配置名称，然后运行：
 
 ```sh
-node scripts/build-desktop.mjs --notarize
+cargo xtask build-macos-app --notarize
 ```
 
-该流程先对内置 Node.js 与应用启用 Hardened Runtime 并签名，再提交公证。只有 Apple 返回 Accepted、公证票据附加和校验成功、Gatekeeper 检查通过后，流程才成功结束。打包 ZIP 必须在这些步骤完成之后进行。没有签名身份时，常规源码构建仍使用临时签名，并明确输出其分发限制。
+该流程直接对原生 Rust 桌面二进制（`ContextLens` 与 `context-lens`）及应用包启用 Hardened Runtime 并签名，再提交公证。只有 Apple 返回 Accepted、公证票据附加和校验成功、Gatekeeper 检查通过后，流程才成功结束。打包 ZIP 必须在这些步骤完成之后进行。没有签名身份时，常规源码构建仍使用临时签名，并明确输出其分发限制。

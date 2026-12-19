@@ -1,32 +1,59 @@
-# Context Lens 架构
+---
+author: Chin_Jing1998
+last_modified_by: Chin_Jing1998
+revision_date: 2026-12-19
+---
 
-Claude Code 将状态栏数据传给 `hud.mjs`。启动进程使用已有采集逻辑把会话标识、模型和计数写入本项目的数据目录。默认静默采集，启用 `display.showTerminal` 后才启动终端渲染进程。
+# Architecture
 
-终端渲染器运行在启用 Node.js 权限控制的独立进程。`collector.mjs` 确定可读路径，执行 Git、jj 和内存探测，并将结果交给 `src/main.ts`。渲染器写入插件的 `data/` 目录。`fence.mjs` 限制模块导入，`hud.mjs` 过滤输出到终端的控制序列。`dist/index.js` 和 `src/index.ts` 保持现有启动器入口兼容。
-
-`src/lens/` 提供桌面端、命令行和扩展 HUD 共用的会话数据。该后端及其路径工具 `src/claude-config-dir.ts` 独立于终端渲染进程。应用的构建和发布按本项目 GitHub Actions 配置执行。
-
-## 终端渲染模块依赖
-
-`verify/arch.check.mjs` 根据下图检查终端渲染代码的模块依赖及允许导入的 Node.js 内置模块。
+Context Lens is implemented as a pure Rust Cargo Workspace (`edition = "2024"`, `#![deny(clippy::unwrap_used)]`). Pure logic crates are statically isolated from filesystem, network, and process spawning via `cargo xtask arch-check`.
 
 ```mermaid
 flowchart TD
-  stub["launcher stub: index.ts"]
-  entry["entry: main.ts channel.ts commands.ts schema.ts"]
-  read["read files: config.ts config-reader.ts transcript.ts auth.ts external-usage.ts daily-cost.ts speed.ts"]
-  parse["parse stdin and probe answers: stdin.ts model-source.ts effort.ts cost.ts usage-pace.ts types.ts git.ts jj.ts memory.ts extra-cmd.ts"]
-  render["render lines: render/**"]
-  shared["shared: utils/** i18n/** debug.ts"]
+    T["lens-types (Shared DTOs, formatting, sanitization)"]
+    HC["lens-hud-core (Pure HUD logic: zero IO/net/process)"]
+    HR["lens-hud-runtime (HUD runtime, O_NOFOLLOW IO, probes)"]
+    LC["lens-core (Multi-client collector, pricing, SQLite ledger, active session)"]
+    LW["lens-web (Leptos 0.8 CSR + Trunk WASM frontend)"]
+    LS["lens-server (Axum 0.8 loopback HTTP + embedded WASM assets)"]
+    CLI["lens-cli (context-lens binary: hud, serve, list, watch, desktop, codex, agy-statusline, setup)"]
+    DT["lens-desktop (ContextLens native app: macOS AppKit/WKWebView + Windows Win32/WebView2)"]
+    XT["xtask (arch-check, build-web, icons, build-macos-app, bundle-windows)"]
 
-  hud[["hud.mjs"]]
-  fsio(["node:fs node:fs/promises node:readline"])
-  host(["node:path node:os node:url node:crypto"])
-
-  stub --> hud
-  entry --> read & parse & render & shared & fsio & host
-  read --> parse & shared & fsio & host
-  parse --> shared & host
-  render --> read & parse & shared & host
-  shared --> host
+    HC --> T
+    HR --> HC
+    HR --> T
+    LC --> T
+    LW --> T
+    LS --> LC
+    LS --> T
+    LS -. "rust-embed crates/lens-web/dist/" .-> LW
+    CLI --> HR
+    CLI --> LC
+    CLI --> LS
+    CLI --> T
+    DT --> LS
+    DT --> LC
+    DT --> T
 ```
+
+## Crate Responsibilities
+
+| Crate | Purpose | Isolation / Runtime Boundary |
+| --- | --- | --- |
+| `crates/lens-types` | Shared DTOs, model metadata, sanitization, ANSI width/wrapping, OSC 8 hyperlinks, number formatting | Pure crate; zero `std::fs`, `std::net`, `std::process`, `reqwest`, `rusqlite`, or `tokio` |
+| `crates/lens-hud-core` | Terminal HUD config normalization (111 keys), i18n, layout, renderers, transcript/stdin state reducers | Pure crate; statically checked by `cargo xtask arch-check` |
+| `crates/lens-hud-runtime` | HUD runtime: `O_NOFOLLOW` safe reads, git/jj/auth/memory probes, transcript tailing, `doctor`/`schema`/`preview`/`set`/`report`/`install` | Runs inside `context-lens hud` |
+| `crates/lens-core` | Multi-client session collectors (Claude Code, Claude Desktop, Codex, Antigravity SQLite+Protobuf, Orca SQLite/CLI/WSL), prompt window analysis, official/custom pricing, SQLite+Zstd cost ledger, active session resolver, update checker | Local read-only inspection + GitHub release check |
+| `crates/lens-web` | Leptos 0.8 CSR frontend compiled to `wasm32-unknown-unknown` via Trunk into `crates/lens-web/dist/` | Strict CSP (`script-src 'self' 'wasm-unsafe-eval'`), zero inline scripts |
+| `crates/lens-server` | Axum 0.8 local loopback server (`127.0.0.1`), Host/Origin/`Sec-Fetch-Site` 403 guards, 11 `/api/*` endpoints, embedded WASM static bundle | Loopback only; shared by CLI `serve` and in-process desktop shell |
+| `crates/lens-cli` | Unified `context-lens` CLI executable (`hud`, `serve`, `list`, `watch`, `desktop`, `codex`, `agy-statusline`, `setup`) | Single native binary without external runtime |
+| `crates/lens-desktop` | Native `ContextLens` desktop shell: macOS `objc2` AppKit/CoreGraphics/CoreText/WKWebView + Accessibility FFI; Windows Win32 layered `tiny-skia` ball/orbit + UIA + `wry` WebView2 + tray/single-instance | Hosts `lens-server` in-process; zero embedded Node.js or Electron |
+| `crates/xtask` | Workspace build automation: `arch-check`, `build-web`, `icons`, `build-macos-app`, `bundle-windows` | Development and release tooling |
+
+## Security and Isolation Guarantees
+
+- Pure crates (`lens-types`, `lens-hud-core`) cannot depend on IO, networking, or process-spawning crates, verified on every CI run by `cargo xtask arch-check`.
+- `lens-server` binds exclusively to `127.0.0.1`, enforces Host/Origin/`Sec-Fetch-Site` allowlists (HTTP 403 on violations), applies strict Content-Security-Policy without `'unsafe-inline'`, and bounds request body sizes (`64 KiB` for JSON config/telemetry, `4 MiB` for client logs).
+- `lens-hud-runtime` uses `O_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT` semantics and private permissions (`0600`) when reading or writing local status snapshots and configuration files.
+- Untrusted stdin, transcripts, git output, and accessibility strings are stripped of ANSI escape sequences, control characters, and bidirectional overrides before rendering.

@@ -1,0 +1,32 @@
+[package]
+name = "lens-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Unified CLI and Claude Code HUD executable for Context Lens"
+
+[[bin]]
+name = "context-lens"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+crossterm.workspace = true
+lens-core = { path = "../lens-core" }
+lens-hud-runtime = { path = "../lens-hud-runtime" }
+lens-server = { path = "../lens-server" }
+lens-types = { path = "../lens-types" }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

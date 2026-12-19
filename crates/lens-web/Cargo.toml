@@ -1,0 +1,79 @@
+[package]
+name = "lens-web"
+version = "0.14.5"
+edition = "2024"
+authors = ["Chin_Jing1998"]
+license = "MIT"
+repository = "https://github.com/Chin-Jing1998/context-lens"
+homepage = "https://github.com/Chin-Jing1998/context-lens"
+description = "Pure Rust/WASM Leptos CSR frontend for Context Lens"
+
+[dependencies]
+console_error_panic_hook = "0.1"
+gloo-timers = { version = "0.3", features = ["futures"] }
+js-sys = "0.3"
+lens-types = { path = "../lens-types", default-features = false }
+leptos = { version = "0.8", features = ["csr"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "AddEventListenerOptions",
+    "Animation",
+    "BeforeUnloadEvent",
+    "CssStyleDeclaration",
+    "CustomEvent",
+    "CustomEventInit",
+    "Document",
+    "DomRect",
+    "DomRectList",
+    "DomStringMap",
+    "DomTokenList",
+    "Element",
+    "Event",
+    "EventTarget",
+    "FocusEvent",
+    "Headers",
+    "HtmlAnchorElement",
+    "HtmlButtonElement",
+    "HtmlDetailsElement",
+    "HtmlDialogElement",
+    "HtmlDivElement",
+    "HtmlElement",
+    "HtmlFormElement",
+    "HtmlInputElement",
+    "HtmlSelectElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "Location",
+    "MediaQueryList",
+    "MediaQueryListEvent",
+    "MouseEvent",
+    "MutationObserver",
+    "MutationObserverInit",
+    "Node",
+    "NodeList",
+    "Performance",
+    "PointerEvent",
+    "RequestCache",
+    "RequestInit",
+    "ResizeObserver",
+    "Response",
+    "Storage",
+    "SubmitEvent",
+    "UrlSearchParams",
+    "ValidityState",
+    "Window",
+] }
+
+[lints.clippy]
+unwrap_used = "deny"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

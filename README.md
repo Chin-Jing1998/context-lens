@@ -10,7 +10,7 @@ The current stable release is **v0.14.5**. Desktop application source is on [mai
 
 ## Download and install
 
-Desktop packages include their runtime. A separate Node.js installation is unnecessary.
+Desktop packages are standalone native Rust executables. No external Node.js or Electron runtime is required.
 
 | Platform | Download | Requirements |
 | --- | --- | --- |
@@ -59,12 +59,12 @@ The app reads local Claude Code and Codex session records. Other integrated clie
 
 The Claude Code collector can supply live status. See the [setup command](https://github.com/Chin-Jing1998/context-lens/blob/v0.14.5/commands/setup.md). Collection is silent by default; `display.showTerminal: true` enables the optional terminal HUD.
 
-The source checkout includes a CLI for listing sessions, watching them or launching Codex:
+The native `context-lens` CLI lists sessions, watches active sessions, serves the local dashboard, or launches Codex:
 
 ```sh
-node scripts/context-lens.mjs list --client codex --json
-node scripts/context-lens.mjs watch --client codex
-node scripts/context-lens.mjs codex
+context-lens list --client codex --json
+context-lens watch --client codex
+context-lens codex
 ```
 
 The local data service binds to `127.0.0.1`. Update checks query GitHub version information without uploading conversations or token records.
@@ -194,29 +194,30 @@ Colors accept a name (`dim`, `red`, `green`, `yellow`, `magenta`, `cyan`, `brigh
 
 </details>
 
-The terminal HUD requires Node.js 22.18 or later. Use `/context-lens:hud` for diagnostics, previews and configuration. `/context-lens:setup` installs the collector. The terminal renderer runs in a separate, restricted process.
+The terminal HUD runs as a standalone native Rust binary (`context-lens hud`), requiring no Node.js installation. Use `/context-lens:hud` for diagnostics, previews, and configuration, and `/context-lens:setup` to install the collector.
 
 ## Build from source
 
-Build tools require Node.js 24. macOS also requires Xcode Command Line Tools.
+Building from source requires Rust (see `rust-toolchain.toml`), the `wasm32-unknown-unknown` target, and `trunk`. macOS builds also require Xcode Command Line Tools.
 
 ```sh
 git clone --branch main https://github.com/Chin-Jing1998/context-lens.git
 cd context-lens
-npm ci
-npm run build
+cargo xtask build-web
+cargo test --workspace
+cargo build --release -p lens-cli
 ```
 
-Build and install on macOS:
+Build and install the native macOS desktop app:
 
 ```sh
-node scripts/build-desktop.mjs --install
+cargo xtask build-macos-app --install
 ```
 
-Build Windows setup and portable packages:
+Build Windows setup and portable packages (on Windows x64 with MSVC and NSIS):
 
 ```sh
-npm run build:windows
+cargo xtask bundle-windows
 ```
 
 See the [macOS distribution workflow](docs/DESKTOP.md#macos-发布签名与公证) for Developer ID signing, Apple notarization and distribution checks.

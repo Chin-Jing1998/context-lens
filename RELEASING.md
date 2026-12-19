@@ -1,28 +1,34 @@
+---
+author: Chin_Jing1998
+last_modified_by: Chin_Jing1998
+revision_date: 2026-12-19
+---
+
 # Releasing
 
-This project ships as a Claude Code plugin. Releases should include compiled `dist/` output.
+Context Lens distributes native macOS (`Context Lens.app` ZIP) and Windows (`setup.exe` / `portable.exe`) desktop packages alongside the unified `context-lens` CLI and Claude Code plugin metadata.
 
 ## Release Checklist
 
-1) Update release versions:
-   - `.claude-plugin/plugin.json` (Claude Code's update/cache key)
-   - `package.json`
-   - `package-lock.json`
+1. Update release versions consistently across:
+   - `Cargo.toml` (`[workspace.package].version`)
+   - `crates/lens-web/Cargo.toml`
+   - `.claude-plugin/plugin.json`
+   - `.claude-plugin/marketplace.json`
    - `CHANGELOG.md`
-
-   Keep `.claude-plugin/plugin.json` and `package.json` on the same version. The marketplace manifest is distribution metadata for this repo; the plugin update version comes from `plugin.json`.
-2) Build:
+2. Verify build and tests:
    ```bash
-   npm ci
-   npm run build
-   npm test
-   npm run test:coverage
+   cargo xtask arch-check
+   cargo xtask build-web
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo clippy --manifest-path crates/lens-web/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+   cargo test --workspace
    ```
-3) Verify plugin package contents:
-   - `package.json` points to `dist/index.js`
-   - `.claude-plugin/plugin.json` includes the release version
-4) Commit and tag:
+3. Build platform bundles and verify checksums:
+   - macOS: `cargo xtask build-macos-app` (or `--notarize` with Developer ID credentials), then run `--self-test` and `codesign --verify --deep --strict "desktop/build/Context Lens.app"`.
+   - Windows: `cargo xtask bundle-windows` on `windows-latest`, then run `ContextLens.exe --smoke-test`.
+4. Commit and tag:
    - `git tag vX.Y.Z`
-5) Publish:
-   - Push tag
-   - Create GitHub release with notes from `CHANGELOG.md`
+5. Publish:
+   - Push the tag to trigger `.github/workflows/release.yml` and attach platform packages plus `SHA256SUMS.txt`.

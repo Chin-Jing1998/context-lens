@@ -1,12 +1,18 @@
+---
+author: Chin_Jing1998
+last_modified_by: Chin_Jing1998
+revision_date: 2026-12-19
+---
+
 # Contributing
 
-Thanks for contributing to Context Lens. This repo is small and fast-moving, so we optimize for clarity and quick review.
+Thanks for contributing to Context Lens. This repository is a pure Rust workspace optimized for deterministic testing and fast native execution.
 
 ## Scope
 
-The default HUD stays a two-line local statusline. New display stays opt-in unless it fixes a wrong default. Do not add onboarding steps.
+The default terminal HUD stays a compact local statusline. New display options stay opt-in unless fixing an incorrect default.
 
-We will not take:
+We will not accept:
 
 - `extra-cmd` in `config.json`, or raw multiline extra-cmd output. The command stays on argv behind `CONTEXT_LENS_ALLOW_EXTRA_CMD`.
 - Per-window `timeFormat` knobs. Use `display.timeFormat`.
@@ -14,24 +20,28 @@ We will not take:
 - Timer-based fade for Skills or MCP. Use `showTools`, `showSkills`, and `showMcp`.
 - A hardcoded catalog of Anthropic-compatible proxies. Use `display.providerName`.
 - OS disk or other system gauges. Use `extra-cmd`.
-- A HUD-side guess for advisor or multi-iteration context double-count, or for local models that omit `context_window`. Those need a same-invocation stdin fixture from Claude Code.
+- HUD-side guesses for advisor or multi-iteration context double-count, or for local models that omit `context_window`. Those require same-invocation stdin fixtures.
 
 ## Development
 
+Prerequisites: Rust (`rust-toolchain.toml`), `wasm32-unknown-unknown` target, and `trunk`.
+
 ```bash
-npm ci
-npm test
+cargo xtask build-web
+cargo xtask arch-check
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
 ```
 
-`npm test` builds and runs Node's test runner. `tests/golden.test.js` runs the CLI end to end for every case in `tests/golden/cases.mjs` and compares stdout with `tests/golden/expected.txt`. When a change is meant to alter output, run `npm run test:update-snapshots` and check the diff to `expected.txt` before committing it. Keep tests deterministic: pin the clock and use temp directories.
+`crates/lens-hud-runtime/tests/golden_parity.rs` compares rendered output byte-for-byte against `tests/golden/expected.txt`, and `corpus_parity.rs` checks all fixtures in `tests/corpus/`. Keep tests deterministic by pinning timestamps and using isolated temporary directories.
 
 ## Pull Requests
 
-- Keep changes focused, and describe the problem and the fix.
-- Add tests for behavior changes, or explain why they aren't needed.
-- Treat any text from stdin, the transcript, git, or config as untrusted: sanitize it before it reaches the terminal.
-- Add a row to both `README.md` and `README.zh.md` for any new config key.
-- Don't include `dist/`. CI builds and commits it after merge.
-- Avoid new dependencies.
+- Keep changes focused and describe both the problem and the fix.
+- Add tests for behavior changes, or explain why they are not needed.
+- Treat text from stdin, transcripts, git, accessibility APIs, and config files as untrusted: sanitize it before rendering.
+- Update both `README.md` and `README.zh.md` whenever a terminal HUD config key is added or renamed.
+- Do not commit generated artifacts under `target/`, `crates/lens-web/dist/`, or `desktop/build/`.
 
 Releases are cut by maintainers; see [RELEASING.md](RELEASING.md).

@@ -1,0 +1,22 @@
+[package]
+name = "lens-hud-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Pure terminal HUD config, parsers, i18n, rendering, and terminal escape filtering (no IO/net/process)"
+
+[dependencies]
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+lens-types = { path = "../lens-types" }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+unicode-segmentation = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,104 +1,82 @@
 name: CI
 
 on:
-  workflow_dispatch:
-    inputs:
-      macos_runner:
-        description: macOS 复测运行器
-        type: choice
-        default: macos-15
-        options:
-          - macos-15
-          - macos-26-intel
-  pull_request:
   push:
     branches: [main]
-    paths-ignore:
-      - 'dist/**'
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  macos-desktop:
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
-    timeout-minutes: 10
+  lint-and-arch:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 24.x
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - name: 构建 macOS 桌面应用
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-        run: node scripts/build-desktop.mjs
-      - name: Verify native desktop behavior
-        timeout-minutes: 2
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@trunk
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Verify pure-crate isolation
+        run: cargo xtask arch-check
+      - name: Build Leptos WASM frontend
+        run: cargo xtask build-web
+      - name: Clippy workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy WASM frontend
+        run: cargo clippy --manifest-path crates/lens-web/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@trunk
+      - name: Build Leptos WASM frontend
+        run: cargo xtask build-web
+      - name: Run workspace test suite
+        run: cargo test --workspace
+
+  macos-desktop:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@trunk
+      - name: Build native macOS Context Lens.app
+        run: cargo xtask build-macos-app
+      - name: Run desktop self-test and smoke-test
         run: |
-          "desktop/build/Context Lens.app/Contents/MacOS/ContextLens" --self-test &
-          test_pid=$!
-          (
-            sleep 30
-            if kill -0 "$test_pid" 2>/dev/null; then
-              sample "$test_pid" 3 -file /tmp/context-lens-self-test.sample.txt || true
-              cat /tmp/context-lens-self-test.sample.txt || true
-              kill -TERM "$test_pid"
-            fi
-          ) &
-          watchdog_pid=$!
-          trap 'kill "$watchdog_pid" 2>/dev/null || true' EXIT
-          wait "$test_pid"
-      - run: codesign --verify --deep --strict 'desktop/build/Context Lens.app'
-      - name: 打包 macOS 应用并生成校验值
+          "desktop/build/Context Lens.app/Contents/MacOS/ContextLens" --self-test
+          "desktop/build/Context Lens.app/Contents/MacOS/ContextLens" --smoke-test
+      - name: Verify bundle signature
+        run: codesign --verify --deep --strict "desktop/build/Context Lens.app"
+      - name: Package macOS ZIP and SHA256SUMS
         run: |
-          version=$(node -p "require('./package.json').version")
-          arch=$(node -p "process.arch")
-          archive="Context-Lens-${version}-mac-${arch}.zip"
-          ditto -c -k --sequesterRsrc --keepParent 'desktop/build/Context Lens.app' "desktop/build/$archive"
-          (cd desktop/build && shasum -a 256 "$archive" > SHA256SUMS-mac.txt)
+          VERSION=$(grep '^version =' Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          mkdir -p desktop/build/release
+          ZIP="desktop/build/release/Context-Lens-${VERSION}-mac-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent "desktop/build/Context Lens.app" "$ZIP"
+          (cd desktop/build/release && shasum -a 256 "Context-Lens-${VERSION}-mac-arm64.zip" > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: Context-Lens-macOS
-          compression-level: 0
-          path: |
-            desktop/build/Context-Lens-*-mac-*.zip
-            desktop/build/SHA256SUMS-mac.txt
-  test:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node-version: [22.x, 24.x]
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ matrix.node-version }}
-          cache: npm
-      - run: npm ci
-      - run: npm run test:coverage
-
-  windows-git:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24.x
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - name: Run Windows Git tests
-        shell: pwsh
-        run: |
-          $output = & node --test tests/git.test.js tests/git-runner.test.js 2>&1
-          $exitCode = $LASTEXITCODE
-          $output | ForEach-Object { Write-Output $_ }
-          if ($exitCode -ne 0) {
-            $details = $output -join "`n"
-            if ($details.Length -gt 3500) {
-              $details = $details.Substring($details.Length - 3500)
-            }
-            $annotation = $details.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-            Write-Output "::error title=Windows Git tests failed::$annotation"
-            exit $exitCode
-          }
+          name: context-lens-macos
+          path: desktop/build/release/*

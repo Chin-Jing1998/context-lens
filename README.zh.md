@@ -10,7 +10,7 @@
 
 ## 下载与安装
 
-桌面应用自带运行环境，无需另行安装 Node.js。
+桌面应用为原生编译的纯 Rust 可执行程序，无需另行安装 Node.js 或 Electron 运行环境。
 
 | 平台 | 下载 | 系统要求 |
 | --- | --- | --- |
@@ -59,12 +59,12 @@
 
 Claude Code 可配合本项目的采集插件补充实时状态。设置步骤见 [setup 命令](https://github.com/Chin-Jing1998/context-lens/blob/v0.14.5/commands/setup.md)；默认静默采集。原有终端 HUD 可通过 `display.showTerminal: true` 启用。
 
-源码目录中的 CLI 可列出会话、持续观察单个会话或启动 Codex：
+原生 `context-lens` CLI 可列出会话、持续观察单个会话、启动本地服务或启动 Codex：
 
 ```sh
-node scripts/context-lens.mjs list --client codex --json
-node scripts/context-lens.mjs watch --client codex
-node scripts/context-lens.mjs codex
+context-lens list --client codex --json
+context-lens watch --client codex
+context-lens codex
 ```
 
 本地数据服务绑定 `127.0.0.1`。更新检测向 GitHub 查询版本信息，不上传对话或 token 记录。
@@ -194,29 +194,30 @@ node scripts/context-lens.mjs codex
 
 </details>
 
-终端 HUD 使用 Node.js 22.18 或更新版本。可运行 `/context-lens:hud` 查看诊断、预览和配置项。数据采集仍可通过 `/context-lens:setup` 启用。终端渲染在独立的受限进程中运行。
+终端 HUD 以原生 Rust 单二进制（`context-lens hud`）独立运行，无需 Node.js。可运行 `/context-lens:hud` 查看诊断、预览和配置项，并通过 `/context-lens:setup` 启用数据采集。
 
 ## 从源码构建
 
-构建需要 Node.js 24；macOS 另需 Xcode Command Line Tools。
+源码构建需要 Rust 工具链（见 `rust-toolchain.toml`）、`wasm32-unknown-unknown` 目标和 `trunk`；macOS 另需 Xcode Command Line Tools。
 
 ```sh
 git clone --branch main https://github.com/Chin-Jing1998/context-lens.git
 cd context-lens
-npm ci
-npm run build
+cargo xtask build-web
+cargo test --workspace
+cargo build --release -p lens-cli
 ```
 
-macOS 构建并安装：
+macOS 构建并安装原生桌面应用：
 
 ```sh
-node scripts/build-desktop.mjs --install
+cargo xtask build-macos-app --install
 ```
 
-Windows 构建安装版和便携版：
+Windows 构建安装版和便携版（需在 Windows x64 环境配备 MSVC 与 NSIS）：
 
 ```sh
-npm run build:windows
+cargo xtask bundle-windows
 ```
 
 Developer ID 签名、Apple 公证及发布前检查见 [macOS 发布流程](docs/DESKTOP.md#macos-发布签名与公证)。

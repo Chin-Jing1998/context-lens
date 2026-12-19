@@ -1,0 +1,20 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Build, icon generation, architecture checks, and desktop packaging tasks for Context Lens"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+resvg = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tiny-skia = { workspace = true }
+
+[lints]
+workspace = true

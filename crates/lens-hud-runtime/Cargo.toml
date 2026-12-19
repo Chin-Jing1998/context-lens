@@ -1,0 +1,30 @@
+[package]
+name = "lens-hud-runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Runtime IO, probes, incremental transcript parser, state ledgers, and HUD subcommands"
+
+[dependencies]
+lens-types = { path = "../lens-types" }
+lens-hud-core = { path = "../lens-hud-core" }
+anyhow.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+iana-time-zone.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+unicode-segmentation.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

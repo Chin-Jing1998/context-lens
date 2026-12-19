@@ -3,7 +3,7 @@ description: Configure context-lens as your statusline
 allowed-tools: Bash, Read, AskUserQuestion
 ---
 
-Set up the silent Context Lens collector through the Claude Code status line. `${CLAUDE_PLUGIN_ROOT}` is this plugin's install directory. Placeholders in `{BRACES}` are values you fill in from earlier steps.
+Set up the silent Context Lens collector through the Claude Code status line using the native `context-lens` binary. Placeholders in `{BRACES}` are values filled in from earlier steps.
 
 ## Step 1: Pick the shell
 
@@ -15,23 +15,22 @@ Claude Code runs the statusLine command through bash on macOS, Linux, and WSL. O
 | `win32` | Shell `bash`, or OSTYPE `msys` / `cygwin` | `gitbash` |
 | `win32` | anything else | `powershell` |
 
-With `gitbash`, use bash syntax in every step: bash expands PowerShell's `$env:...` before PowerShell runs. In WSL, the plugin must be installed inside Linux, not on the Windows side.
+With `gitbash`, use bash syntax in every step: bash expands PowerShell's `$env:...` before PowerShell runs. In WSL, install and run the Linux `context-lens` binary inside WSL.
 
-## Step 2: Find the runtime
+## Step 2: Locate the `context-lens` binary
 
 | `{SHELL}` | Command |
 |---|---|
-| `posix` | `command -v node 2>/dev/null` |
-| `gitbash` | `command -v node 2>/dev/null` (Windows needs Node.js; don't use Bun) |
-| `powershell` | `(Get-Command node -ErrorAction SilentlyContinue).Source` |
+| `posix` | `command -v context-lens 2>/dev/null \|\| echo "/Applications/Context Lens.app/Contents/MacOS/context-lens"` |
+| `gitbash` | `command -v context-lens 2>/dev/null` |
+| `powershell` | `(Get-Command context-lens -ErrorAction SilentlyContinue).Source` |
 
-Use the absolute path to Node.js 22.18 or later as `{RUNTIME}`. Check it with `"{RUNTIME}" --version`. If no supported Node.js is found on the current shell's PATH, `/context-lens:hud` can list installed runtimes, or the user can install the current Node.js LTS and run setup again.
-
+Use the absolute path to the native `context-lens` binary as `{BIN}` and verify it with `"{BIN}" --version`. If not yet installed on `PATH`, build from source with `cargo build --release -p lens-cli` or use the binary bundled inside `Context Lens.app/Contents/MacOS/context-lens`.
 
 ## Step 3: Inspect the current settings
 
 ```bash
-"{RUNTIME}" "${CLAUDE_PLUGIN_ROOT}/scripts/setup.mjs" inspect --shell {SHELL}
+"{BIN}" setup inspect --shell {SHELL}
 ```
 
 In PowerShell, prefix the command with `&`. The helper prints JSON with:
@@ -41,7 +40,7 @@ In PowerShell, prefix the command with `&`. The helper prints JSON with:
 - `existing`: `none`, `context-lens`, or `other`, for the current statusLine
 - `existingPreview`: a redacted preview of the current command
 
-If it fails (for example, settings.json is not valid JSON), show the error and stop. Don't edit settings.json by hand.
+If it fails (for example, `settings.json` is not valid JSON), show the error and stop. Do not edit `settings.json` by hand.
 
 If `existing` is `other`, ask with AskUserQuestion:
 
@@ -49,22 +48,20 @@ If `existing` is `other`, ask with AskUserQuestion:
 - question: "You already have a status line: `{existingPreview}`. Replace it with context-lens? settings.json is backed up first."
 - options: "Replace it" / "Keep my current status line"
 
-On "Keep", stop without changing anything. Only ever show `existingPreview`, never the raw command, because it may contain secrets.
+On "Keep", stop without changing anything. Only show `existingPreview`, never the raw command, because it may contain secrets.
 
 ## Step 4: Install
 
 ```bash
-"{RUNTIME}" "${CLAUDE_PLUGIN_ROOT}/scripts/setup.mjs" install --shell {SHELL}
+"{BIN}" setup install --shell {SHELL}
 ```
 
 This does the following:
 
-- Copies a launcher to `<config dir>/plugins/context-lens/statusline.mjs`. The launcher always runs the newest installed context-lens, so plugin updates never need setup again.
-- On `gitbash`, writes a `statusline.cmd` shim next to it. Launching through cmd.exe stops Git Bash from stranding suspended `node.exe` processes.
-- Backs up settings.json to the reported `backupPath`.
-- Saves a replaced command to `previousCommandPath`.
-- Writes `statusLine`, sets `display.showTerminal` and `display.showLens` to false in the per-directory config, and keeps unrelated settings. Both changed configuration files are backed up.
-- Use `--lens` only when the user explicitly requests the complete terminal HUD; it enables both display switches.
+- Backs up `settings.json` to the reported `backupPath`.
+- Saves any replaced command to `previousCommandPath`.
+- Writes `statusLine` pointing directly to `"{BIN}" hud --statusline`, sets `display.showTerminal` and `display.showLens` to `false` in the per-directory config, and preserves unrelated settings.
+- Pass `--lens` only when the user explicitly requests the complete terminal HUD; it enables both display switches.
 
 Test the result with sample input:
 
@@ -72,9 +69,7 @@ Test the result with sample input:
 echo '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":12,"context_window_size":200000}}' | {COMMAND}
 ```
 
-`{COMMAND}` is the `command` from the report. On `powershell`, test the launcher directly instead: `'<json>' | & "{RUNTIME}" "<config dir>\plugins\context-lens\statusline.mjs"`.
-
-The default collector should exit successfully with empty stdout. Empty output is expected. Verify live capture with a real session ID on the next Claude refresh; do not write synthetic counters into a real session. With an explicitly requested `--lens` install, the sample should produce HUD output. Diagnose nonzero exit status before restoring any backed-up configuration.
+`{COMMAND}` is the `command` from the report. The default collector exits successfully with empty stdout. Verify live capture with a real session ID on the next Claude refresh; do not write synthetic counters into a real session. With an explicitly requested `--lens` install, the sample produces HUD output.
 
 ## Step 5: Finish
 
