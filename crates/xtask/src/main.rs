@@ -24,6 +24,7 @@ enum Command {
     /// Enforce crate dependency boundaries and forbidden std IO imports in pure crates.
     ArchCheck,
     /// Generate PNG, ICO, ICNS, and tray icons from crates/lens-web/app-icon.svg using resvg.
+    #[command(alias = "icons")]
     BuildIcons,
     /// Build the Leptos WASM frontend into crates/lens-web/dist via trunk.
     BuildWeb,
@@ -41,6 +42,7 @@ enum Command {
         skip_web: bool,
     },
     /// Assemble Windows release package and SHA256SUMS.txt.
+    #[command(alias = "bundle-windows")]
     BuildWindowsBundle {
         #[arg(long)]
         skip_web: bool,
