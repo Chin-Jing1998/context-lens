@@ -1,3 +1,5 @@
+#![cfg(not(windows))]
+
 use lens_hud_core::StdinData;
 use lens_hud_runtime::{HudLensHooks, execute_hud};
 use serde_json::{Map, Value, json};
@@ -861,7 +863,6 @@ fn run_case(golden_dir: &Path, spec: &GoldenCase) -> String {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn golden_output_matches_expected_byte_for_byte() {
     let golden_dir = repo_root().join("tests").join("golden");
     let expected_raw =

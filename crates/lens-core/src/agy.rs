@@ -151,10 +151,17 @@ fn workspace_from_json(value: Option<&str>) -> String {
         if !u.starts_with("file://") {
             continue;
         }
-        if let Ok(parsed) = Url::parse(u)
-            && let Ok(path) = parsed.to_file_path()
-        {
-            return display_limit(path.to_str(), 4096);
+        if let Ok(parsed) = Url::parse(u) {
+            if let Ok(path) = parsed.to_file_path() {
+                return display_limit(path.to_str(), 4096);
+            }
+            if parsed
+                .host_str()
+                .is_none_or(|h| h.is_empty() || h.eq_ignore_ascii_case("localhost"))
+                && !parsed.path().is_empty()
+            {
+                return display_limit(Some(parsed.path()), 4096);
+            }
         }
     }
     String::new()

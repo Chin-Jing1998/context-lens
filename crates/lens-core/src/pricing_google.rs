@@ -150,6 +150,8 @@ fn read_tier(tab: &str) -> Result<TierPrice> {
 }
 
 pub fn parse_google_prices(document: &str) -> Result<BTreeMap<String, OfficialPrice>> {
+    let normalized = document.replace("\r\n", "\n");
+    let document = normalized.as_str();
     let mut models: BTreeMap<String, OfficialPrice> = BTreeMap::new();
     for cap in RE_HEADING.captures_iter(document) {
         let Some(full) = cap.get(0) else {
