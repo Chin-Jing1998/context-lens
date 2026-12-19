@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use gloo_timers::future::TimeoutFuture;
 use lens_types::SessionDetailsResponse;
 use leptos::html;
 use leptos::prelude::*;
@@ -51,7 +52,7 @@ fn join_non_empty(parts: &[String], sep: &str) -> String {
         .join(sep)
 }
 
-fn format_detail_item(section: &str, item: &Value) -> FormattedRow {
+fn format_detail_item(section: &str, kind: Option<&str>, item: &Value) -> FormattedRow {
     let scope = if val_str(item, "scope") == Some("agent") {
         "子代理"
     } else {
@@ -405,25 +406,55 @@ fn format_detail_item(section: &str, item: &Value) -> FormattedRow {
         }
         _ => {
             let title = val_str(item, "name").unwrap_or("").to_owned();
-            let subtitle = join_non_empty(
-                &[
-                    time_shanghai(val_str(item, "at")),
-                    scope.to_owned(),
-                    val_str(item, "detail").unwrap_or("").to_owned(),
-                ],
-                " · ",
-            );
-            let value = duration_ms_f64(val_f64(item, "durationMs"));
             let status = val_str(item, "status").unwrap_or("unknown");
-            FormattedRow {
-                title,
-                subtitle,
-                value,
-                detail: detail_state_label(status).to_owned(),
-                state: status.to_owned(),
-                row_title: None,
-                is_request: false,
-                metrics: Vec::new(),
+            let status_label = detail_state_label(status).to_owned();
+            if kind == Some("skills") {
+                let action_label = if val_str(item, "action") == Some("read") {
+                    "技能读取"
+                } else {
+                    "显式调用"
+                };
+                let subtitle = join_non_empty(
+                    &[
+                        time_shanghai(val_str(item, "at")),
+                        scope.to_owned(),
+                        action_label.to_owned(),
+                    ],
+                    " · ",
+                );
+                FormattedRow {
+                    title,
+                    subtitle,
+                    value: status_label,
+                    detail: String::new(),
+                    state: status.to_owned(),
+                    row_title: None,
+                    is_request: false,
+                    metrics: Vec::new(),
+                }
+            } else {
+                let extra = if kind == Some("commands") {
+                    val_f64(item, "exitCode")
+                        .map(|code| format!("exit {}", code as i64))
+                        .unwrap_or_default()
+                } else {
+                    val_str(item, "detail").unwrap_or("").to_owned()
+                };
+                let subtitle = join_non_empty(
+                    &[time_shanghai(val_str(item, "at")), scope.to_owned(), extra],
+                    " · ",
+                );
+                let value = duration_ms_f64(val_f64(item, "durationMs"));
+                FormattedRow {
+                    title,
+                    subtitle,
+                    value,
+                    detail: status_label,
+                    state: status.to_owned(),
+                    row_title: None,
+                    is_request: false,
+                    metrics: Vec::new(),
+                }
             }
         }
     }
@@ -586,7 +617,7 @@ pub fn DetailLedger(
                         let formatted: Vec<FormattedRow> = data
                             .items
                             .iter()
-                            .map(|item| format_detail_item(section, item))
+                            .map(|item| format_detail_item(section, kind, item))
                             .collect();
                         rows.set(formatted);
                     }
@@ -637,10 +668,14 @@ pub fn DetailLedger(
     Effect::new(move |_| {
         let _refresh = app.ledger_refresh_nonce.get();
         let _vis = visible_trigger.map(|s| s.get());
-        let _hid = hidden_sig.map(|s| s.get());
-        // Defer one microtask so hidden attribute updates apply before getClientRects check.
+        let hidden = hidden_sig.is_some_and(|s| s.get());
+        if hidden {
+            return;
+        }
+        // Defer past the reactive microtask queue so DOM `hidden` updates commit before getClientRects.
         let load = load_ledger;
         spawn_local(async move {
+            TimeoutFuture::new(0).await;
             load(false);
         });
     });

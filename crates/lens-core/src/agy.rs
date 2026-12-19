@@ -1,5 +1,5 @@
 use crate::activity::ActivityLog;
-use crate::agy_activity::{AgyTranscriptActivities, ClearedMcpSteps, read_agy_activities};
+use crate::agy_activity::{AgyTranscriptActivities, ClearedSteps, read_agy_activities};
 use crate::agy_context::agy_context_breakdown;
 use crate::agy_wire::{WireValue, fields, nested, read_varint, wire_string, wire_timestamp};
 use crate::context::{percentage_number, token_number};
@@ -538,7 +538,7 @@ where
 pub fn read_agy_session(
     file: &SessionFile,
     usage_only: bool,
-    cleared_mcp: Option<&mut ClearedMcpSteps>,
+    cleared_steps: Option<&mut ClearedSteps>,
 ) -> Result<ParsedSession> {
     let mut info = file.info.clone();
     info.model.clear();
@@ -689,7 +689,7 @@ pub fn read_agy_session(
     if has_steps {
         if !usage_only {
             result.activity = Some(
-                read_agy_activities(&db, &result.info, cleared_mcp).unwrap_or(ActivityLog {
+                read_agy_activities(&db, &result.info, cleared_steps).unwrap_or(ActivityLog {
                     calls: Vec::new(),
                     complete: false,
                 }),
@@ -781,7 +781,7 @@ pub fn read_agy_session(
 }
 
 pub struct TranscriptRecovery<'a> {
-    pub steps: &'a mut ClearedMcpSteps,
+    pub steps: &'a mut ClearedSteps,
     pub only: bool,
 }
 
@@ -918,28 +918,28 @@ pub fn read_agy_file(
     if file.file.extension().and_then(|e| e.to_str()) == Some("jsonl") {
         return read_agy_transcript(file, usage_only, None);
     }
-    let mut cleared_mcp: ClearedMcpSteps = HashMap::new();
-    let mut data = read_agy_session(file, usage_only, Some(&mut cleared_mcp))?;
+    let mut cleared_steps: ClearedSteps = HashMap::new();
+    let mut data = read_agy_session(file, usage_only, Some(&mut cleared_steps))?;
     let need_history = data.requests.is_empty() || (!usage_only && data.activity.is_none());
     let Some(hist_path) = history else {
         if let Some(ref mut act) = data.activity
-            && !cleared_mcp.is_empty()
+            && !cleared_steps.is_empty()
         {
             act.complete = false;
         }
         return Ok(data);
     };
-    if !need_history && cleared_mcp.is_empty() {
+    if !need_history && cleared_steps.is_empty() {
         return Ok(data);
     }
-    let has_recovery = !cleared_mcp.is_empty();
+    let has_recovery = !cleared_steps.is_empty();
     let mut hist_file = file.clone();
     hist_file.file = hist_path.to_path_buf();
     let old_history = match read_agy_transcript(
         &hist_file,
         usage_only,
         has_recovery.then_some(TranscriptRecovery {
-            steps: &mut cleared_mcp,
+            steps: &mut cleared_steps,
             only: !need_history,
         }),
     ) {
@@ -959,7 +959,7 @@ pub fn read_agy_file(
         if let Some(ref old_act) = old_history.activity {
             act.calls.extend(old_act.calls.iter().cloned());
         }
-        act.complete = act.complete && cleared_mcp.is_empty();
+        act.complete = act.complete && cleared_steps.is_empty();
     }
 
     if data.requests.is_empty() && !old_history.requests.is_empty() {

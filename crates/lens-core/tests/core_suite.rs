@@ -2,6 +2,7 @@ use lens_core::active::{
     ActiveSessionInfo, VisibleSessionHint, WindowsProcess, agy_lock_candidates, choose_active,
     codex_resume_candidates, in_process_tree, visible_session, windows_resume_candidates,
 };
+use lens_core::activity::{ActivityReader, extract_shell_skill_reads, summarize_activity};
 use lens_core::agy::{
     AgyRoots, capture_agy_statusline_body, discover_agy_sessions, read_agy_file, read_agy_live_in,
 };
@@ -835,4 +836,365 @@ fn active_orca_details_checkpoint_updates_and_terminal() {
         },
         TokenKey::Input,
     );
+}
+
+fn encode_agy_step_metadata(
+    created_secs: u64,
+    started_secs: u64,
+    ended_secs: u64,
+    call_id: &str,
+    tool_name: &str,
+    args_json: Option<&str>,
+) -> Vec<u8> {
+    let mut created = Vec::new();
+    pb_varint(1, created_secs, &mut created);
+    let mut started = Vec::new();
+    pb_varint(1, started_secs, &mut started);
+    let mut ended = Vec::new();
+    pb_varint(1, ended_secs, &mut ended);
+
+    let mut call = Vec::new();
+    pb_bytes(1, call_id.as_bytes(), &mut call);
+    pb_bytes(2, tool_name.as_bytes(), &mut call);
+    if let Some(args) = args_json {
+        pb_bytes(3, args.as_bytes(), &mut call);
+    }
+
+    let mut meta = Vec::new();
+    pb_bytes(1, &created, &mut meta);
+    pb_bytes(4, &call, &mut meta);
+    pb_bytes(8, &ended, &mut meta);
+    pb_bytes(32, &started, &mut meta);
+    meta
+}
+
+#[test]
+fn agy_mcp_and_skills_regression() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path();
+    let cid = "22222222-3333-4444-5555-666666666666";
+    fs::create_dir_all(root.join("conversations")).expect("mkdir conv");
+    let log_dir = root
+        .join("brain")
+        .join(cid)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&log_dir).expect("mkdir logs");
+
+    let db_path = root.join("conversations").join(format!("{cid}.db"));
+    let db = Connection::open(&db_path).expect("open db");
+    db.execute_batch(
+        "CREATE TABLE trajectory_meta (cascade_id TEXT);
+         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);",
+    )
+    .expect("schema");
+    db.execute("INSERT INTO trajectory_meta VALUES (?1)", [cid])
+        .expect("meta");
+
+    // 1. Eager MCP tool (step_type=132, status=3)
+    let m_eager = encode_agy_step_metadata(
+        1_797_642_010,
+        1_797_642_010,
+        1_797_642_012,
+        "call_eager_1",
+        "mcp_magpie-artifacts_publish_artifact",
+        Some(r#"{"file_path":"/tmp/a.html"}"#),
+    );
+    // 2. Legacy step_type=38 call_mcp_tool (status=3)
+    let m_st38 = encode_agy_step_metadata(
+        1_797_642_020,
+        1_797_642_020,
+        1_797_642_021,
+        "call_st38_1",
+        "call_mcp_tool",
+        Some(r#"{"ServerName":"ipreader","ToolName":"browse_toc","Arguments":{}}"#),
+    );
+    // 3. list_resources MCP resource call (step_type=132, status=3)
+    let m_list_res = encode_agy_step_metadata(
+        1_797_642_030,
+        1_797_642_030,
+        1_797_642_031,
+        "call_res_1",
+        "list_resources",
+        Some(r#"{"ServerName":"agy_context_ip"}"#),
+    );
+    // 4. view_file SKILL.md (step_type=132, status=3) + step_type=8 (status=3)
+    let m_view132 = encode_agy_step_metadata(
+        1_797_642_040,
+        1_797_642_040,
+        1_797_642_041,
+        "call_view_1",
+        "view_file",
+        Some(r#"{"AbsolutePath":"/Users/u/.agents/skills/patent-doc-format/SKILL.md"}"#),
+    );
+    let m_view8 = encode_agy_step_metadata(
+        1_797_642_050,
+        1_797_642_050,
+        1_797_642_051,
+        "call_view_2",
+        "view_file",
+        Some(r#"{"AbsolutePath":"/Users/u/.agents/skills/oil-ui/SKILL.md"}"#),
+    );
+    // 5. Cleared (status=5) batch at steps 101..104:
+    //    101: read_file SKILL.md (args wiped in DB, double-JSON-encoded in transcript)
+    //    102: read_file regular file (args wiped in DB, confirmed non-skill in transcript)
+    //    103: list_resources cleared
+    //    104: eager mcp_* cleared
+    let m_cl_skill = encode_agy_step_metadata(
+        1_797_642_101,
+        1_797_642_101,
+        1_797_642_102,
+        "call_cl_skill",
+        "read_file",
+        None,
+    );
+    let m_cl_other = encode_agy_step_metadata(
+        1_797_642_102,
+        1_797_642_102,
+        1_797_642_103,
+        "call_cl_other",
+        "read_file",
+        None,
+    );
+    let m_cl_res = encode_agy_step_metadata(
+        1_797_642_103,
+        1_797_642_103,
+        1_797_642_104,
+        "call_cl_res",
+        "list_resources",
+        None,
+    );
+    let m_cl_eager = encode_agy_step_metadata(
+        1_797_642_104,
+        1_797_642_104,
+        1_797_642_105,
+        "call_cl_eager",
+        "mcp_magpie-artifacts_publish_artifact",
+        None,
+    );
+
+    for (idx, st_type, status, meta) in [
+        (10, 132, 3, &m_eager),
+        (20, 38, 3, &m_st38),
+        (30, 132, 3, &m_list_res),
+        (40, 132, 3, &m_view132),
+        (50, 8, 3, &m_view8),
+        (101, 132, 5, &m_cl_skill),
+        (102, 132, 5, &m_cl_other),
+        (103, 132, 5, &m_cl_res),
+        (104, 132, 5, &m_cl_eager),
+    ] {
+        db.execute(
+            "INSERT INTO steps VALUES (?1, ?2, ?3, ?4, NULL)",
+            rusqlite::params![idx, st_type, status, meta],
+        )
+        .expect("insert step");
+    }
+    drop(db);
+
+    let iso = |secs: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+            .expect("ts")
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let transcript = [
+        json!({
+            "step_index": 100,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": iso(1_797_642_100),
+            "tool_calls": [
+                { "name": "read_file", "args": { "Path": "\"/Users/u/.agents/skills/officecli/SKILL.md\"" } },
+                { "name": "read_file", "args": { "Path": "\"/Users/u/repo/src/main.rs\"" } },
+                { "name": "list_resources", "args": { "ServerName": "\"basic-memory\"" } },
+                { "name": "mcp_magpie-artifacts_publish_artifact", "args": { "file_path": "\"/tmp/b.html\"" } }
+            ]
+        }),
+        json!({ "step_index": 101, "type": "GENERIC", "status": "DONE", "created_at": iso(1_797_642_101) }),
+        json!({ "step_index": 102, "type": "GENERIC", "status": "DONE", "created_at": iso(1_797_642_102) }),
+        json!({ "step_index": 103, "type": "GENERIC", "status": "DONE", "created_at": iso(1_797_642_103) }),
+        json!({ "step_index": 104, "type": "GENERIC", "status": "DONE", "created_at": iso(1_797_642_104) }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    let tr_path = log_dir.join("transcript.jsonl");
+    fs::write(&tr_path, transcript).expect("write transcript");
+
+    let sfile = SessionFile {
+        info: SessionInfo {
+            id: cid.to_owned(),
+            client: Client::Agy,
+            cwd: "/Users/u/repo".to_owned(),
+            model: String::new(),
+            updated_at: iso(1_797_642_200),
+            parent_id: None,
+            title: Some("AGY Regression".to_owned()),
+            surface: Some(SessionSurface::Desktop),
+            model_name: None,
+        },
+        file: db_path,
+        size: 1024,
+        mtime_ms: 1,
+        last_user_at: None,
+    };
+
+    let parsed = read_agy_file(&sfile, Some(&tr_path), false).expect("read agy file");
+    let act = parsed.activity.expect("activity");
+    assert!(
+        act.complete,
+        "cleared skill/non-skill/mcp steps should all resolve cleanly"
+    );
+    let summary = summarize_activity(&act, &[]);
+    assert_eq!(
+        summary.mcp.total, 5,
+        "expected 5 MCP calls (eager + st38 + list_resources + 2 cleared)"
+    );
+    assert_eq!(
+        summary.skills.total, 3,
+        "expected 3 skill reads (2 view_file + 1 cleared read_file)"
+    );
+
+    let mcp_pairs: HashSet<(String, String)> = summary
+        .mcp
+        .groups
+        .iter()
+        .map(|g| (g.name.clone(), g.detail.clone()))
+        .collect();
+    assert!(mcp_pairs.contains(&("magpie-artifacts".to_owned(), "publish_artifact".to_owned())));
+    assert!(mcp_pairs.contains(&("ipreader".to_owned(), "browse_toc".to_owned())));
+    assert!(mcp_pairs.contains(&("agy_context_ip".to_owned(), "list_resources".to_owned())));
+    assert!(mcp_pairs.contains(&("basic-memory".to_owned(), "list_resources".to_owned())));
+
+    let sk_names: HashSet<String> = summary
+        .skills
+        .groups
+        .iter()
+        .map(|g| g.name.clone())
+        .collect();
+    assert!(sk_names.contains("patent-doc-format"));
+    assert!(sk_names.contains("oil-ui"));
+    assert!(sk_names.contains("officecli"));
+}
+
+#[test]
+fn codex_shell_skill_reads_regression() {
+    // 1. Multi-file cat with brace expansion
+    let brace_cmd = json!([
+        "/bin/zsh",
+        "-lc",
+        "pwd; cat /Users/u/.orca/bots/audit/skills/{patent-redteam-audit,figure-and-docx-gate}/SKILL.md /Users/u/.codex/skills/officecli/SKILL.md"
+    ]);
+    assert_eq!(
+        extract_shell_skill_reads(Some(&brace_cmd), Some("/Users/u/work")),
+        vec![
+            "patent-redteam-audit".to_owned(),
+            "figure-and-docx-gate".to_owned(),
+            "officecli".to_owned(),
+        ]
+    );
+
+    // 2. Compound commands with head / sed / nl / newline / pipe
+    let compound_cmd = json!([
+        "/bin/zsh",
+        "-lc",
+        "head -118 ~/.codex/skills/fuguang-capture/SKILL.md | tail -n 20\nsed -n '1,120p' ~/.codex/skills/patent-search/SKILL.md && nl -ba skills/figure-gate/SKILL.md"
+    ]);
+    assert_eq!(
+        extract_shell_skill_reads(Some(&compound_cmd), Some("/Users/u/work")),
+        vec![
+            "fuguang-capture".to_owned(),
+            "patent-search".to_owned(),
+            "figure-gate".to_owned(),
+        ]
+    );
+
+    // 3. Negative tests: ls, wc -l loop, rg, heredoc python must NEVER count as skill reads
+    let negative_cmds = [
+        json!([
+            "/bin/zsh",
+            "-lc",
+            "ls -ld ~/.codex/skills/accidental-data-loss-prevention/SKILL.md"
+        ]),
+        json!([
+            "/bin/zsh",
+            "-lc",
+            "for x in '/Users/u/.codex/skills/officecli/SKILL.md'; do wc -l \"$x\"; done"
+        ]),
+        json!([
+            "/bin/zsh",
+            "-lc",
+            "rg -n 'SKILL.md' src/ && find ~/.codex -name SKILL.md"
+        ]),
+        json!([
+            "/bin/zsh",
+            "-lc",
+            "python3 - <<'PY'\ncat /Users/u/.codex/skills/fake/SKILL.md\nPY"
+        ]),
+    ];
+    for cmd in negative_cmds {
+        assert!(
+            extract_shell_skill_reads(Some(&cmd), Some("/Users/u/work")).is_empty(),
+            "must not falsely detect skill reads in {cmd}"
+        );
+    }
+
+    // 4. End-to-end ActivityReader on Codex CommandExecution with parsed_cmd type=unknown
+    let info = SessionInfo {
+        id: "codex-test-1".to_owned(),
+        client: Client::Codex,
+        cwd: "/Users/u/work".to_owned(),
+        model: "gpt-5.4".to_owned(),
+        updated_at: "2026-12-19T02:00:00.000Z".to_owned(),
+        parent_id: None,
+        title: None,
+        surface: None,
+        model_name: None,
+    };
+    let mut reader = ActivityReader::new(&info);
+    let ok_ev = json!({
+        "type": "event_msg",
+        "timestamp": "2026-12-19T02:00:01.000Z",
+        "payload": {
+            "type": "item_completed",
+            "thread_id": "codex-test-1",
+            "item": {
+                "type": "CommandExecution",
+                "id": "cmd_1",
+                "command": ["/bin/zsh", "-lc", "cat ~/.codex/skills/{officecli,fuguang-capture}/SKILL.md | head -50"],
+                "cwd": "/Users/u/work",
+                "parsed_cmd": [{"type": "unknown", "cmd": "cat ..."}],
+                "exit_code": 0,
+                "status": "completed"
+            }
+        }
+    });
+    let fail_ev = json!({
+        "type": "event_msg",
+        "timestamp": "2026-12-19T02:00:02.000Z",
+        "payload": {
+            "type": "item_completed",
+            "thread_id": "codex-test-1",
+            "item": {
+                "type": "CommandExecution",
+                "id": "cmd_2",
+                "command": ["/bin/zsh", "-lc", "cat ~/.codex/skills/missing-skill/SKILL.md"],
+                "cwd": "/Users/u/work",
+                "parsed_cmd": [{"type": "unknown", "cmd": "cat ..."}],
+                "exit_code": 1,
+                "status": "failed"
+            }
+        }
+    });
+    reader.accept(ok_ev.as_object().expect("obj"), true);
+    reader.accept(fail_ev.as_object().expect("obj"), true);
+    let log = reader.finish(true);
+    let summary = summarize_activity(&log, &[]);
+    assert_eq!(
+        summary.skills.total, 2,
+        "only succeeded command skill reads should count"
+    );
+    assert_eq!(summary.skills.reads, 2);
 }

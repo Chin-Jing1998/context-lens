@@ -117,7 +117,7 @@ pub fn skill_name(value: Option<&Value>, cwd: Option<&str>) -> String {
     clean_str(parent, 160)
 }
 
-pub fn command_name(value: Option<&Value>) -> String {
+fn shell_source_text(value: Option<&Value>) -> String {
     let cmd_parts: Vec<String> = match value {
         Some(Value::Array(arr)) => arr
             .iter()
@@ -126,13 +126,332 @@ pub fn command_name(value: Option<&Value>) -> String {
                 other => other.to_string(),
             })
             .collect(),
-        _ => vec![clean(value, 4096)],
+        _ => vec![clean(value, 16_384)],
     };
-    let source = if cmd_parts.len() > 2 && RE_SH_C.is_match(&cmd_parts[1]) {
+    if cmd_parts.len() > 2 && RE_SH_C.is_match(&cmd_parts[1]) {
         cmd_parts[2].clone()
     } else {
         cmd_parts.join(" ")
+    }
+}
+
+fn expand_simple_braces(token: &str) -> Vec<String> {
+    let Some(open) = token.find('{') else {
+        return vec![token.to_owned()];
     };
+    let rest = &token[open + 1..];
+    let Some(close_rel) = rest.find('}') else {
+        return vec![token.to_owned()];
+    };
+    let inner = &rest[..close_rel];
+    if !inner.contains(',') || inner.contains('{') {
+        return vec![token.to_owned()];
+    }
+    let prefix = &token[..open];
+    let suffix = &rest[close_rel + 1..];
+    inner
+        .split(',')
+        .take(32)
+        .filter(|part| !part.is_empty())
+        .map(|part| format!("{prefix}{part}{suffix}"))
+        .collect()
+}
+
+fn strip_heredocs(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut active_delim: Option<String> = None;
+    for line in script.lines() {
+        if let Some(ref delim) = active_delim {
+            if line.trim() == delim.as_str() {
+                active_delim = None;
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        // Detect unquoted `<<` heredoc operator (ignoring `<<<` here-string).
+        let bytes = line.as_bytes();
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            match bytes[i] {
+                b'\\' if !in_single => {
+                    i += 2;
+                    continue;
+                }
+                b'\'' if !in_double => in_single = !in_single,
+                b'"' if !in_single => in_double = !in_double,
+                b'<' if !in_single && !in_double && bytes[i + 1] == b'<' => {
+                    if i + 2 < bytes.len() && bytes[i + 2] == b'<' {
+                        i += 3;
+                        continue;
+                    }
+                    let mut j = i + 2;
+                    if j < bytes.len() && bytes[j] == b'-' {
+                        j += 1;
+                    }
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let tail = &line[j..];
+                    let delim: String = if let Some(rest) = tail.strip_prefix('\'') {
+                        rest.split('\'').next().unwrap_or("").to_owned()
+                    } else if let Some(rest) = tail.strip_prefix('"') {
+                        rest.split('"').next().unwrap_or("").to_owned()
+                    } else {
+                        tail.chars()
+                            .take_while(|c| {
+                                !c.is_ascii_whitespace() && !matches!(c, ';' | '|' | '&' | ')')
+                            })
+                            .collect()
+                    };
+                    if !delim.is_empty() {
+                        active_delim = Some(delim);
+                        break;
+                    }
+                    i = j;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn split_shell_segments(script: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let mut chars = script.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && !in_single {
+            cur.push(ch);
+            if let Some(next) = chars.next() {
+                cur.push(next);
+            }
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            cur.push(ch);
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            cur.push(ch);
+            continue;
+        }
+        if !in_single && !in_double && matches!(ch, ';' | '\n' | '|' | '&') {
+            if matches!(ch, '|' | '&') && chars.peek() == Some(&ch) {
+                chars.next();
+            }
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() {
+                segments.push(trimmed.to_owned());
+            }
+            cur.clear();
+            continue;
+        }
+        cur.push(ch);
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        segments.push(trimmed.to_owned());
+    }
+    segments
+}
+
+fn tokenize_shell_segment(seg: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut has_token = false;
+    let mut chars = seg.chars().peekable();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && !in_single {
+            if let Some(next) = chars.next() {
+                cur.push(next);
+                has_token = true;
+            }
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            has_token = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            has_token = true;
+            continue;
+        }
+        if !in_single && !in_double && ch.is_ascii_whitespace() {
+            if has_token {
+                tokens.push(std::mem::take(&mut cur));
+                has_token = false;
+            }
+            continue;
+        }
+        if !in_single && !in_double && ch == '#' && !has_token {
+            break;
+        }
+        cur.push(ch);
+        has_token = true;
+    }
+    if has_token {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn is_env_assignment(tok: &str) -> bool {
+    let Some((key, _)) = tok.split_once('=') else {
+        return false;
+    };
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_redirection_op(tok: &str) -> bool {
+    let stripped = tok.trim_start_matches(|c: char| c.is_ascii_digit());
+    matches!(stripped, ">" | ">>" | "<" | "<>" | ">&" | "<&")
+}
+
+fn is_attached_redirection(tok: &str) -> bool {
+    let stripped = tok.trim_start_matches(|c: char| c.is_ascii_digit());
+    stripped.starts_with('>') || stripped.starts_with('<')
+}
+
+pub fn extract_shell_skill_reads(value: Option<&Value>, cwd: Option<&str>) -> Vec<String> {
+    let script = shell_source_text(value);
+    if !script.to_ascii_lowercase().contains("skill.md") {
+        return Vec::new();
+    }
+    let cleaned = strip_heredocs(&script);
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for seg in split_shell_segments(&cleaned) {
+        if !seg.to_ascii_lowercase().contains("skill.md") {
+            continue;
+        }
+        let tokens = tokenize_shell_segment(&seg);
+        let mut idx = 0;
+        while idx < tokens.len() && is_env_assignment(&tokens[idx]) {
+            idx += 1;
+        }
+        while idx < tokens.len() {
+            match tokens[idx].as_str() {
+                "command" | "env" => {
+                    idx += 1;
+                    while idx < tokens.len()
+                        && (tokens[idx].starts_with('-') || is_env_assignment(&tokens[idx]))
+                    {
+                        idx += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let Some(cmd_raw) = tokens.get(idx) else {
+            continue;
+        };
+        let exe = cmd_raw.rsplit('/').next().unwrap_or(cmd_raw.as_str());
+        if !matches!(
+            exe,
+            "cat" | "head" | "tail" | "sed" | "nl" | "less" | "more" | "bat" | "awk"
+        ) {
+            continue;
+        }
+        idx += 1;
+
+        let mut has_script_flag = false;
+        let mut saw_inline_program = false;
+        let mut end_of_opts = false;
+        let mut i = idx;
+        while i < tokens.len() {
+            let tok = tokens[i].as_str();
+            if is_redirection_op(tok) {
+                i += 2;
+                continue;
+            }
+            if is_attached_redirection(tok) {
+                i += 1;
+                continue;
+            }
+            if !end_of_opts && tok == "--" {
+                end_of_opts = true;
+                i += 1;
+                continue;
+            }
+            if !end_of_opts && tok.starts_with('-') && tok.len() > 1 {
+                let takes_value = match exe {
+                    "head" | "tail" => matches!(tok, "-n" | "-c"),
+                    "sed" => {
+                        if matches!(tok, "-e" | "-f") {
+                            has_script_flag = true;
+                            true
+                        } else {
+                            tok == "-i"
+                        }
+                    }
+                    "awk" => {
+                        if tok == "-f" {
+                            has_script_flag = true;
+                            true
+                        } else {
+                            matches!(tok, "-F" | "-v")
+                        }
+                    }
+                    "nl" => matches!(
+                        tok,
+                        "-b" | "-d" | "-f" | "-h" | "-i" | "-l" | "-n" | "-s" | "-v" | "-w"
+                    ),
+                    "bat" => matches!(
+                        tok,
+                        "-r" | "-l" | "-H" | "--line-range" | "--theme" | "--style"
+                    ),
+                    _ => false,
+                };
+                i += if takes_value { 2 } else { 1 };
+                continue;
+            }
+            if matches!(exe, "sed" | "awk") && !has_script_flag && !saw_inline_program {
+                saw_inline_program = true;
+                i += 1;
+                continue;
+            }
+            if tok.to_ascii_lowercase().contains("skill.md") {
+                for expanded in expand_simple_braces(tok) {
+                    let sname = skill_name(Some(&Value::String(expanded)), cwd);
+                    if !sname.is_empty()
+                        && !sname.starts_with('$')
+                        && !sname
+                            .chars()
+                            .any(|c| matches!(c, '*' | '?' | '{' | '}' | '[' | ']'))
+                        && seen.insert(sname.clone())
+                    {
+                        out.push(sname);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+pub fn command_name(value: Option<&Value>) -> String {
+    let source = shell_source_text(value);
     if let Some(caps) = RE_CMD_HEAD.captures(&source) {
         let raw_exe = caps
             .get(1)
@@ -370,7 +689,8 @@ impl ActivityReader {
         let args = parse_obj(input);
         let short = name.strip_prefix("functions.").unwrap_or(name);
         if matches!(short, "exec_command" | "shell_command" | "shell" | "Bash") {
-            let cmd = command_name(args.get("cmd").or_else(|| args.get("command")));
+            let cmd_val = args.get("cmd").or_else(|| args.get("command"));
+            let cmd = command_name(cmd_val);
             self.ensure_call(
                 id,
                 ActivityKind::Commands,
@@ -379,6 +699,16 @@ impl ActivityReader {
                 ActivityAction::Run,
                 at,
             );
+            if self.client == Client::Codex {
+                let cwd_str = clean(args.get("workdir").or_else(|| args.get("cwd")), 4096);
+                let read_skills = extract_shell_skill_reads(
+                    cmd_val,
+                    (!cwd_str.is_empty()).then_some(cwd_str.as_str()),
+                );
+                if !read_skills.is_empty() {
+                    self.reads.insert(id.to_owned(), read_skills);
+                }
+            }
         } else if short == "write_stdin" {
             let sid = args.get("session_id").map(|v| match v {
                 Value::String(s) => s.clone(),
@@ -544,6 +874,7 @@ impl ActivityReader {
                         self.processes.insert(pid, call_id.clone());
                     }
                     let cwd_str = clean(item.get("cwd"), 4096);
+                    let cwd_opt = (!cwd_str.is_empty()).then_some(cwd_str.as_str());
                     let mut read_skills = Vec::new();
                     let mut seen_sk = HashSet::new();
                     if let Some(parsed_arr) = item.get("parsed_cmd").and_then(Value::as_array) {
@@ -551,14 +882,16 @@ impl ActivityReader {
                             if let Some(po) = p_item.as_object()
                                 && po.get("type").and_then(Value::as_str) == Some("read")
                             {
-                                let sn = skill_name(
-                                    po.get("path"),
-                                    (!cwd_str.is_empty()).then_some(cwd_str.as_str()),
-                                );
+                                let sn = skill_name(po.get("path"), cwd_opt);
                                 if !sn.is_empty() && seen_sk.insert(sn.clone()) {
                                     read_skills.push(sn);
                                 }
                             }
+                        }
+                    }
+                    for sn in extract_shell_skill_reads(item.get("command"), cwd_opt) {
+                        if seen_sk.insert(sn.clone()) {
+                            read_skills.push(sn);
                         }
                     }
                     self.reads.insert(call_id.clone(), read_skills);

@@ -10,14 +10,15 @@ const PAYLOAD_LIMIT: i64 = 16 * 1024 * 1024;
 const ACTIVITY_READ_LIMIT: i64 = 48 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
-pub struct ClearedMcpStep {
+pub struct ClearedStep {
     pub id: String,
+    pub tool: String,
     pub at: Option<String>,
     pub duration_ms: Option<u64>,
     pub created_at: String,
 }
 
-pub type ClearedMcpSteps = HashMap<u64, ClearedMcpStep>;
+pub type ClearedSteps = HashMap<u64, ClearedStep>;
 
 struct Target {
     kind: ActivityKind,
@@ -52,30 +53,68 @@ fn json_object_from_str(s: &str) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn mcp_name(val: Option<&Value>) -> Option<String> {
+fn decode_agy_string(val: Option<&Value>) -> Option<String> {
     let s = val?.as_str()?;
     if s.is_empty() {
         return None;
     }
-    if !s.starts_with('"') {
-        return Some(s.to_owned());
+    if s.starts_with('"')
+        && let Ok(Value::String(inner)) = serde_json::from_str::<Value>(s)
+    {
+        return (!inner.is_empty()).then_some(inner);
     }
-    let decoded: Value = serde_json::from_str(s).ok()?;
-    let inner = decoded.as_str()?;
-    (!inner.is_empty()).then(|| inner.to_owned())
+    Some(s.to_owned())
+}
+
+fn is_tracked_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "run_command"
+            | "call_mcp_tool"
+            | "list_resources"
+            | "read_resource"
+            | "read_file"
+            | "view_file"
+    ) || tool.starts_with("mcp_")
+}
+
+fn is_recoverable_cleared_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "call_mcp_tool" | "list_resources" | "read_resource" | "read_file" | "view_file"
+    ) || tool.starts_with("mcp_")
+}
+
+fn parse_eager_mcp(tool: &str) -> Option<(String, String)> {
+    let rest = tool.strip_prefix("mcp_")?;
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some((srv, name)) = rest.split_once('_')
+        && !srv.is_empty()
+        && !name.is_empty()
+    {
+        return Some((srv.to_owned(), name.to_owned()));
+    }
+    Some(("MCP".to_owned(), rest.to_owned()))
 }
 
 fn build_target(tool: &str, args: &Map<String, Value>, cwd: &str) -> Option<Target> {
     match tool {
-        "run_command" => Some(Target {
-            kind: ActivityKind::Commands,
-            name: command_name(args.get("CommandLine")),
-            detail: String::new(),
-            action: ActivityAction::Run,
-        }),
+        "run_command" => {
+            let cmd_val = decode_agy_string(args.get("CommandLine"))
+                .map(Value::String)
+                .or_else(|| args.get("CommandLine").cloned());
+            Some(Target {
+                kind: ActivityKind::Commands,
+                name: command_name(cmd_val.as_ref()),
+                detail: String::new(),
+                action: ActivityAction::Run,
+            })
+        }
         "call_mcp_tool" => {
-            let server = mcp_name(args.get("ServerName"))?;
-            let name = mcp_name(args.get("ToolName"))?;
+            let server = decode_agy_string(args.get("ServerName"))?;
+            let name = decode_agy_string(args.get("ToolName"))?;
             let (srv, det) = mcp_target(
                 Some(&Value::String(server)),
                 Some(&Value::String(name)),
@@ -88,8 +127,40 @@ fn build_target(tool: &str, args: &Map<String, Value>, cwd: &str) -> Option<Targ
                 action: ActivityAction::Invoke,
             })
         }
-        "read_file" => {
-            let name = skill_name(args.get("Path"), Some(cwd));
+        "list_resources" | "read_resource" => {
+            let server =
+                decode_agy_string(args.get("ServerName")).unwrap_or_else(|| "MCP".to_owned());
+            let (srv, det) = mcp_target(
+                Some(&Value::String(server)),
+                Some(&Value::String(tool.to_owned())),
+                None,
+            );
+            Some(Target {
+                kind: ActivityKind::Mcp,
+                name: srv,
+                detail: det,
+                action: ActivityAction::Invoke,
+            })
+        }
+        t if t.starts_with("mcp_") => {
+            let (server, name) = parse_eager_mcp(t)?;
+            let args_val = Value::Object(args.clone());
+            let (srv, det) = mcp_target(
+                Some(&Value::String(server)),
+                Some(&Value::String(name)),
+                Some(&args_val),
+            );
+            Some(Target {
+                kind: ActivityKind::Mcp,
+                name: srv,
+                detail: det,
+                action: ActivityAction::Invoke,
+            })
+        }
+        "read_file" | "view_file" => {
+            let raw_path = args.get("Path").or_else(|| args.get("AbsolutePath"));
+            let path = decode_agy_string(raw_path)?;
+            let name = skill_name(Some(&Value::String(path)), Some(cwd));
             (!name.is_empty()).then_some(Target {
                 kind: ActivityKind::Skills,
                 name,
@@ -136,7 +207,7 @@ fn result_payload<'a>(payload: &'a [u8], tool: &str) -> Option<&'a [u8]> {
 pub fn read_agy_activities(
     db: &Connection,
     info: &SessionInfo,
-    mut cleared_mcp: Option<&mut ClearedMcpSteps>,
+    mut cleared_steps: Option<&mut ClearedSteps>,
 ) -> Option<ActivityLog> {
     let mut col_stmt = db.prepare("PRAGMA table_info(steps)").ok()?;
     let cols: HashSet<String> = col_stmt
@@ -154,7 +225,7 @@ pub fn read_agy_activities(
     let sql = format!(
         "SELECT idx, status, length(metadata) AS bytes, \
          CASE WHEN length(metadata) <= {PAYLOAD_LIMIT} THEN metadata END AS metadata \
-         FROM steps WHERE step_type = 132 AND status IN (2, 3, 4, 5, 6, 7, 12) ORDER BY idx DESC"
+         FROM steps WHERE step_type IN (8, 21, 38, 132) AND status IN (2, 3, 4, 5, 6, 7, 12) ORDER BY idx DESC"
     );
     let payload_sql = format!(
         "SELECT CASE WHEN length(step_payload) <= {PAYLOAD_LIMIT} THEN step_payload END AS data, \
@@ -194,10 +265,10 @@ pub fn read_agy_activities(
             let metadata = fields(&meta_bytes, &[1, 4, 8, 32])?;
             let call = nested(metadata.get(&4), &[1, 2, 3])?;
             let tool = wire_string(call.get(&2));
-            if !matches!(tool.as_str(), "run_command" | "call_mcp_tool" | "read_file") {
+            if !is_tracked_tool(&tool) {
                 return Ok(());
             }
-            if st_code == 5 && tool != "call_mcp_tool" {
+            if st_code == 5 && !is_recoverable_cleared_tool(&tool) {
                 return Ok(());
             }
             let created_at = wire_timestamp(metadata.get(&1))?;
@@ -228,11 +299,12 @@ pub fn read_agy_activities(
             let at = started.or_else(|| created_at.clone());
 
             if st_code == 5 {
-                if let (Some(cleared), Some(created)) = (cleared_mcp.as_deref_mut(), created_at) {
+                if let (Some(cleared), Some(created)) = (cleared_steps.as_deref_mut(), created_at) {
                     cleared.insert(
                         idx,
-                        ClearedMcpStep {
+                        ClearedStep {
                             id,
+                            tool,
                             at,
                             duration_ms: elapsed,
                             created_at: created,
@@ -342,7 +414,7 @@ pub fn read_agy_activities(
         }
     }
 
-    if let Some(cleared) = cleared_mcp {
+    if let Some(cleared) = cleared_steps {
         cleared.retain(|_, step| !calls.contains_key(&step.id));
     }
 
@@ -369,7 +441,7 @@ struct TranscriptStepResult {
 
 pub struct AgyTranscriptActivities<'a> {
     info: SessionInfo,
-    cleared_mcp: Option<&'a mut ClearedMcpSteps>,
+    cleared_steps: Option<&'a mut ClearedSteps>,
     calls_order: Vec<String>,
     calls: HashMap<String, ActivityCall>,
     batch: Option<TranscriptBatch>,
@@ -377,10 +449,10 @@ pub struct AgyTranscriptActivities<'a> {
 }
 
 impl<'a> AgyTranscriptActivities<'a> {
-    pub fn new(info: SessionInfo, cleared_mcp: Option<&'a mut ClearedMcpSteps>) -> Self {
+    pub fn new(info: SessionInfo, cleared_steps: Option<&'a mut ClearedSteps>) -> Self {
         Self {
             info,
-            cleared_mcp,
+            cleared_steps,
             calls_order: Vec::new(),
             calls: HashMap::new(),
             batch: None,
@@ -390,8 +462,15 @@ impl<'a> AgyTranscriptActivities<'a> {
 
     pub fn accept(&mut self, entry: &Map<String, Value>, index: u64) {
         let etype = entry.get("type").and_then(Value::as_str).unwrap_or("");
-        if etype == "GENERIC"
-            && let Some(ref mut batch) = self.batch
+        if matches!(
+            etype,
+            "GENERIC"
+                | "VIEW_FILE"
+                | "MCP_TOOL"
+                | "RUN_COMMAND"
+                | "LIST_RESOURCES"
+                | "READ_RESOURCE"
+        ) && let Some(ref mut batch) = self.batch
         {
             if index == batch.index + (batch.results.len() as u64) + 1 {
                 batch.results.push(TranscriptStepResult {
@@ -407,7 +486,7 @@ impl<'a> AgyTranscriptActivities<'a> {
                 });
             } else {
                 self.complete = false;
-                if self.cleared_mcp.is_some() {
+                if self.cleared_steps.is_some() {
                     self.flush();
                 } else {
                     self.batch = None;
@@ -437,17 +516,17 @@ impl<'a> AgyTranscriptActivities<'a> {
         };
         if batch.tools.len() != batch.results.len() {
             self.complete = false;
-            if self.cleared_mcp.is_none() || batch.results.len() > batch.tools.len() {
+            if self.cleared_steps.is_none() || batch.results.len() > batch.tools.len() {
                 return;
             }
         }
         for (i, result) in batch.results.iter().enumerate() {
             let step = self
-                .cleared_mcp
+                .cleared_steps
                 .as_deref()
                 .and_then(|m| m.get(&result.step_index))
                 .cloned();
-            if self.cleared_mcp.is_some() && step.is_none() {
+            if self.cleared_steps.is_some() && step.is_none() {
                 continue;
             }
             let Some(tool) = batch.tools.get(i).and_then(Value::as_object) else {
@@ -458,14 +537,12 @@ impl<'a> AgyTranscriptActivities<'a> {
             };
             let tool_name = tool.get("name").and_then(Value::as_str).unwrap_or("");
             let args = json_object(tool.get("args"));
-            let Some(item) = build_target(tool_name, &args, &self.info.cwd) else {
-                continue;
-            };
             let at_ms = result
                 .created_at
                 .as_deref()
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|d| d.timestamp_millis());
+            let target = build_target(tool_name, &args, &self.info.cwd);
             if let Some(ref st) = step {
                 let created = DateTime::parse_from_rfc3339(&st.created_at)
                     .ok()
@@ -474,16 +551,29 @@ impl<'a> AgyTranscriptActivities<'a> {
                     (Some(a), Some(c)) => a == c || a == (c / 1000) * 1000,
                     _ => false,
                 };
-                if item.kind != ActivityKind::Mcp
-                    || status == ActivityStatus::Running
-                    || !matches_time
+                if status == ActivityStatus::Running || !matches_time || tool_name != st.tool {
+                    continue;
+                }
+                if target.is_none() {
+                    if matches!(tool_name, "read_file" | "view_file")
+                        && let Some(cleared) = self.cleared_steps.as_deref_mut()
+                    {
+                        cleared.remove(&result.step_index);
+                    }
+                    continue;
+                }
+                if let Some(ref item) = target
+                    && !matches!(item.kind, ActivityKind::Mcp | ActivityKind::Skills)
                 {
                     continue;
                 }
-                if let Some(cleared) = self.cleared_mcp.as_deref_mut() {
+                if let Some(cleared) = self.cleared_steps.as_deref_mut() {
                     cleared.remove(&result.step_index);
                 }
             }
+            let Some(item) = target else {
+                continue;
+            };
             let id = step
                 .as_ref()
                 .map(|s| s.id.clone())
